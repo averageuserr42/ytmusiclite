@@ -130,9 +130,16 @@ def build_release(
         str(work_root),
         "--specpath",
         str(work_root),
-        # ytmusicapi reads locale JSON files from its package data
+        # ytmusicapi reads locale JSON files from its package data;
+        # keep lazy-imported modules explicitly bundled.
         "--collect-data",
         "ytmusicapi",
+        "--hidden-import",
+        "yt_dlp",
+        "--hidden-import",
+        "ytmusicapi",
+        "--hidden-import",
+        "requests",
     ]
     for mod in _EXCLUDED_MODULES:
         cmd.extend(["--exclude-module", mod])

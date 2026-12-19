@@ -92,6 +92,13 @@ Outputs `dist/LiteYTM/LiteYTM.exe`, `dist/LiteYTM-v1.0.0-win64.zip`, and `dist/S
 
 ---
 
+## Documentation & Changelog
+
+* [**Architecture & Engineering Notes**](docs/ARCHITECTURE.md) — module map, IPC & HTTP 403 decisions, startup optimization breakdown, SQLite schema, and build pipeline.
+* [**Changelog**](CHANGELOG.md) — version history and measured improvements.
+
+---
+
 ## Credits & License
 
 Built with [PySide6](https://doc.qt.io/qtforpython-6/), [mpv](https://mpv.io/), [yt-dlp](https://github.com/yt-dlp/yt-dlp), and [ytmusicapi](https://github.com/sigma67/ytmusicapi).

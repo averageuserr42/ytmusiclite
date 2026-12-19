@@ -7,7 +7,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QPointF, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QPoint, QPointF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -41,7 +41,7 @@ from app.models import Playlist, RepeatMode, Track, format_duration
 from app.mpv_engine import MpvEngine
 from app.queue_manager import QueueManager
 from app.storage import Storage
-from app.updater import get_ytdlp_version, update_ytdlp_binary
+from app.updater import update_ytdlp_binary
 from app.ui.icons import icon as glyph_icon
 from app.ui.queue_widget import (
     ROLE_ARTIST,
@@ -167,6 +167,9 @@ class MainWindow(QMainWindow):
         if self._enable_hotkeys:
             self.hotkeys.register(int(self.winId()))
 
+        # Gently pre-warm search metadata client in background AFTER the window is visible
+        QTimer.singleShot(300, self._start_warmup)
+
     # ── UI Construction ────────────────────────────────────────────────────
 
     def _build_ui(self) -> None:
@@ -209,7 +212,7 @@ class MainWindow(QMainWindow):
         self.update_engine_btn = QPushButton()
         self.update_engine_btn.setObjectName("iconButton")
         self.update_engine_btn.setIconSize(QSize(15, 15))
-        self.update_engine_btn.setToolTip(f"Update yt-dlp engine (current: {get_ytdlp_version(self._data_dir)})")
+        self.update_engine_btn.setToolTip("Update yt-dlp engine")
         hs_layout.addWidget(self.update_engine_btn)
 
         main_layout.addWidget(header_strip)
@@ -1582,6 +1585,14 @@ class MainWindow(QMainWindow):
         self._force_quit = True
         self._cleanup()
         self.close()
+
+    def _start_warmup(self) -> None:
+        if self._cleaned_up:
+            return
+        try:
+            self._bg_executor.submit(self.yt.warmup)
+        except RuntimeError:
+            pass
 
     def _cleanup(self) -> None:
         if self._cleaned_up:

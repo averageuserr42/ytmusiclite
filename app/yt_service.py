@@ -13,9 +13,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-import yt_dlp
-from ytmusicapi import YTMusic
-
 from app.models import Track
 from app.runtime import get_app_dir
 from app.updater import find_external_ytdlp
@@ -59,10 +56,25 @@ class YouTubeService:
     def __init__(self, data_dir: Path | None = None) -> None:
         self._data_dir = data_dir
         self._ytm_lock = threading.Lock()
-        self._ytm: YTMusic | None = None
+        self._ytm: Any = None
         self._cache_lock = threading.Lock()
         self._stream_cache: dict[str, ResolvedStream] = {}
-        self._js_runtime = self._detect_js_runtime()
+        self._js_runtime_checked = False
+        self._js_runtime: tuple[str, str] | None = None
+
+    def _get_js_runtime(self) -> tuple[str, str] | None:
+        if not self._js_runtime_checked:
+            self._js_runtime = self._detect_js_runtime()
+            self._js_runtime_checked = True
+        return self._js_runtime
+
+    def warmup(self) -> None:
+        """Gently pre-warms JS runtime detection and ytmusicapi in a background thread after UI shows."""
+        self._get_js_runtime()
+        try:
+            self._get_ytm()
+        except Exception:
+            pass
 
     @staticmethod
     def _detect_js_runtime() -> tuple[str, str] | None:
@@ -96,8 +108,9 @@ class YouTubeService:
             "logger": _SilentLogger(),
             "skip_download": True,
         }
-        if self._js_runtime:
-            rt_name, rt_path = self._js_runtime
+        js_rt = self._get_js_runtime()
+        if js_rt:
+            rt_name, rt_path = js_rt
             opts["js_runtimes"] = {rt_name: {"path": rt_path}}
             opts["remote_components"] = ["ejs:github"]
         return opts
@@ -114,8 +127,9 @@ class YouTubeService:
     ) -> dict[str, Any] | None:
         """
         Extracts info JSON via user-updated external yt-dlp.exe if installed,
-        otherwise falls back to the built-in yt_dlp Python library.
+        otherwise falls back to the built-in yt_dlp Python library (lazy-imported).
         """
+        js_rt = self._get_js_runtime()
         ext_bin = find_external_ytdlp(self._data_dir)
         if ext_bin is not None:
             cmd = [str(ext_bin), "--dump-single-json", "--no-warnings", "--quiet", "--skip-download"]
@@ -129,8 +143,8 @@ class YouTubeService:
                 cmd.append("--no-playlist")
             if ignore_errors:
                 cmd.append("--ignore-errors")
-            if self._js_runtime:
-                rt_name, rt_path = self._js_runtime
+            if js_rt:
+                rt_name, rt_path = js_rt
                 cmd += ["--js-runtimes", f"{rt_name}:{rt_path}", "--remote-components", "ejs:github"]
             cmd.append(url)
 
@@ -152,6 +166,8 @@ class YouTubeService:
                 return None
             return json.loads(stdout)
 
+        import yt_dlp
+
         opts: dict[str, Any] = {
             **self._base_ydl_opts(),
             "noplaylist": no_playlist,
@@ -167,9 +183,11 @@ class YouTubeService:
         with yt_dlp.YoutubeDL(opts) as ydl:
             return ydl.extract_info(url, download=False)
 
-    def _get_ytm(self) -> YTMusic:
+    def _get_ytm(self) -> Any:
         with self._ytm_lock:
             if self._ytm is None:
+                from ytmusicapi import YTMusic
+
                 self._ytm = YTMusic()
             return self._ytm
 

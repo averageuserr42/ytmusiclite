@@ -6,8 +6,6 @@ import os
 import subprocess
 from pathlib import Path
 
-import requests
-
 from app.runtime import get_app_dir, get_data_dir
 
 
@@ -77,6 +75,8 @@ def update_ytdlp_binary(data_dir: Path | None = None, timeout: int = 30) -> tupl
 
     Returns (version_tag, was_updated, binary_path).
     """
+    import requests
+
     headers = {"User-Agent": _USER_AGENT, "Accept": "application/vnd.github+json"}
     resp = requests.get(_RELEASE_API_URL, headers=headers, timeout=timeout)
     resp.raise_for_status()

@@ -8,7 +8,6 @@ from PySide6.QtWidgets import QApplication
 from app.runtime import APP_VERSION, get_data_dir, install_exception_hook, setup_logging
 from app.single_instance import SingleInstanceGuard
 from app.ui.main_window import MainWindow
-from app.ui.styles import DARK_STYLESHEET
 
 
 def main() -> int:
@@ -23,7 +22,6 @@ def main() -> int:
     app.setApplicationName("Lite YTM")
     app.setApplicationVersion(APP_VERSION)
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(DARK_STYLESHEET)
 
     guard = SingleInstanceGuard()
     if not guard.try_acquire():
