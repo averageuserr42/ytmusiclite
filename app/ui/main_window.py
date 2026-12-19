@@ -8,11 +8,21 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QPoint, QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QCloseEvent, QColor, QIcon, QKeySequence, QPainter, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import (
+    QAction,
+    QCloseEvent,
+    QColor,
+    QIcon,
+    QKeySequence,
+    QPainter,
+    QPixmap,
+    QPolygonF,
+    QShortcut,
+    QShowEvent,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QInputDialog,
@@ -24,8 +34,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QSizePolicy,
-    QSlider,
     QSplitter,
     QStackedWidget,
     QSystemTrayIcon,
@@ -36,13 +44,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.hotkeys import GlobalHotkeyManager
-from app.models import Playlist, RepeatMode, Track, format_duration
+from app.hotkeys import DEFAULT_HOTKEYS, GlobalHotkeyManager
+from app.models import Playlist, RepeatMode, Track
 from app.mpv_engine import MpvEngine
 from app.queue_manager import QueueManager
 from app.storage import Storage
 from app.updater import update_ytdlp_binary
 from app.ui.icons import icon as glyph_icon
+from app.ui.player_deck import PlayerDeckWidget
 from app.ui.queue_widget import (
     ROLE_ARTIST,
     ROLE_DURATION,
@@ -50,24 +59,44 @@ from app.ui.queue_widget import (
     ROLE_IS_ACTIVE,
     ROLE_TITLE,
     ROLE_UNAVAILABLE,
-    DotGridWidget,
-    ElidedLabel,
     ReorderableListWidget,
-    SeekSlider,
     TrackRowDelegate,
 )
+from app.ui.settings_dialog import SettingsDialog
 from app.ui.styles import DEFAULT_THEME_KEY, THEMES, ThemeTokens, build_stylesheet, get_theme
+from app.ui.theme_surface import ImmersiveFrame, ThemeSurfaceCanvas, apply_windows_titlebar_theme
 from app.yt_service import YouTubeService
 
 
-_ASCII_EQ_FRAMES = (
-    "▁▃▅▂▆▃",
-    "▂▅▃▆▄▂",
-    "▃▂▆▄▂▅",
-    "▅▄▂▃▇▃",
-    "▂▆▄▅▂▄",
-    "▄▂▅▃▆▂",
-)
+# Zero-overhead monospace empty-state illustrations matched to each theme family
+_EMPTY_ASCII_ART: dict[str, str] = {
+    "ascii_room": (
+        "┌───────────────────────┐\n"
+        "│  ·   *        )    ·  │\n"
+        "│    ·    ·        *    │\n"
+        "│  ┌─┐  ┌───┐  ┌─┐   ·  │\n"
+        "├──┴─┴──┴───┴──┴─┴──────┤\n"
+        "│  [ ]   · · ·    /_\\   │\n"
+        "└───────────────────────┘"
+    ),
+    "brushed_metal": (
+        "┌───────────────────────┐\n"
+        "│ ·  LITE.YTM DECK   ·  │\n"
+        "│   ┌───┐       ┌───┐   │\n"
+        "│   │(o)│───────│(o)│   │\n"
+        "│   └───┘       └───┘   │\n"
+        "│ ·  ═══ NO TAPE ═══  · │\n"
+        "└───────────────────────┘"
+    ),
+    "cyber_gradient": (
+        "  /// AUDIO CORE // HUD  \n"
+        "┌───────────────────────┐\n"
+        "│  STATUS : STANDBY     │\n"
+        "│  VIDEO  : DISABLED    │\n"
+        "│  OUTPUT : WASAPI      │\n"
+        "└───────────────────────┘"
+    ),
+}
 
 
 def create_app_icon(theme: ThemeTokens) -> QIcon:
@@ -108,6 +137,8 @@ def _make_track_item(track: Track, position: int, is_active: bool = False) -> QL
 
 
 class MainWindow(QMainWindow):
+    # Lifecycle signal so main.py can release SingleInstanceGuard & quit QApplication
+    exited = Signal()
     # Thread-safe background worker signals
     _search_done = Signal(list, str)
     _search_error = Signal(str)
@@ -142,14 +173,9 @@ class MainWindow(QMainWindow):
         self._playlists: list[Playlist] = []
         self._selected_playlist_id: int | None = None
         self._selected_playlist_tracks: list[Track] = []
-        self._is_seeking: bool = False
-        self._duration_sec: float = 0.0
-        self._muted: bool = False
         self._tray_notified: bool = False
         self._force_quit: bool = False
         self._cleaned_up: bool = False
-        self._eq_step: int = 0
-        self._current_status: str = "Idle"
 
         self._build_ui()
         self._build_tray()
@@ -163,9 +189,15 @@ class MainWindow(QMainWindow):
         self.queue.restore_session()
         self.volume_slider.setValue(self.queue.volume)
         self._sync_action_states()
+        self._sync_audio_controls()
 
         if self._enable_hotkeys:
-            self.hotkeys.register(int(self.winId()))
+            saved_hk = self.storage.get_state("hotkeys", DEFAULT_HOTKEYS)
+            self.hotkeys.register(
+                int(self.winId()),
+                bindings=saved_hk if isinstance(saved_hk, dict) else DEFAULT_HOTKEYS,
+            )
+            self._sync_audio_controls()
 
         # Gently pre-warm search metadata client in background AFTER the window is visible
         QTimer.singleShot(300, self._start_warmup)
@@ -173,33 +205,36 @@ class MainWindow(QMainWindow):
     # ── UI Construction ────────────────────────────────────────────────────
 
     def _build_ui(self) -> None:
-        self._root_canvas = DotGridWidget(self._theme.void, self._theme.dot_color, self)
+        self._root_canvas = ThemeSurfaceCanvas(self._theme, self)
         self.setCentralWidget(self._root_canvas)
         main_layout = QVBoxLayout(self._root_canvas)
         main_layout.setContentsMargins(16, 12, 16, 12)
         main_layout.setSpacing(10)
 
         # 1) Minimalist Header Strip
-        header_strip = QFrame()
-        header_strip.setObjectName("headerStrip")
-        hs_layout = QHBoxLayout(header_strip)
-        hs_layout.setContentsMargins(12, 6, 10, 6)
+        self._header_strip = ImmersiveFrame(self._theme, role="header")
+        self._header_strip.setObjectName("headerStrip")
+        hs_layout = QHBoxLayout(self._header_strip)
+        hs_layout.setContentsMargins(16, 6, 12, 6)
         hs_layout.setSpacing(10)
 
-        brand_lbl = QLabel("LITE.YTM")
-        brand_lbl.setObjectName("brandTitle")
-        meta_lbl = QLabel("Audio Core · No-Video · WASAPI")
-        meta_lbl.setObjectName("brandSub")
+        self._brand_lbl = QLabel(self._theme.header_brand)
+        self._brand_lbl.setObjectName("brandTitle")
+        self._meta_lbl = QLabel(self._theme.header_meta)
+        self._meta_lbl.setObjectName("brandSub")
 
-        hs_layout.addWidget(brand_lbl)
-        hs_layout.addWidget(meta_lbl)
+        hs_layout.addWidget(self._brand_lbl)
+        hs_layout.addWidget(self._meta_lbl)
         hs_layout.addStretch(1)
 
         skin_lbl = QLabel("Theme")
         skin_lbl.setObjectName("mutedLabel")
         self.theme_combo = QComboBox()
         self.theme_combo.setObjectName("themeCombo")
-        self.theme_combo.setFixedWidth(148)
+        self.theme_combo.setFixedWidth(168)
+        self.theme_combo.setToolTip(
+            "All themes use 0% GPU in tray. Choose Minimal (Flat) for a texture-free Alt-Tab view."
+        )
         for key, tok in THEMES.items():
             self.theme_combo.addItem(tok.label, key)
         idx = self.theme_combo.findData(self._theme.key)
@@ -215,7 +250,13 @@ class MainWindow(QMainWindow):
         self.update_engine_btn.setToolTip("Update yt-dlp engine")
         hs_layout.addWidget(self.update_engine_btn)
 
-        main_layout.addWidget(header_strip)
+        self.settings_btn = QPushButton()
+        self.settings_btn.setObjectName("iconButton")
+        self.settings_btn.setIconSize(QSize(15, 15))
+        self.settings_btn.setToolTip("Audio & Hotkey Settings")
+        hs_layout.addWidget(self.settings_btn)
+
+        main_layout.addWidget(self._header_strip)
 
         # 2) Search / URL Bar
         top_bar = QHBoxLayout()
@@ -245,11 +286,11 @@ class MainWindow(QMainWindow):
         splitter = self.main_splitter
 
         # Left Sidebar: Playlists
-        left_panel = QFrame()
-        left_panel.setObjectName("sidePanel")
-        left_panel.setMinimumWidth(220)
-        left_panel.setMaximumWidth(300)
-        left_layout = QVBoxLayout(left_panel)
+        self._left_panel = ImmersiveFrame(self._theme, role="panel")
+        self._left_panel.setObjectName("sidePanel")
+        self._left_panel.setMinimumWidth(220)
+        self._left_panel.setMaximumWidth(300)
+        left_layout = QVBoxLayout(self._left_panel)
         left_layout.setContentsMargins(10, 10, 10, 10)
         left_layout.setSpacing(8)
 
@@ -298,7 +339,7 @@ class MainWindow(QMainWindow):
         pl_foot_row.addWidget(self.delete_pl_btn)
         left_layout.addLayout(pl_foot_row)
 
-        splitter.addWidget(left_panel)
+        splitter.addWidget(self._left_panel)
 
         # Right Tabs: Queue / Search / Playlist
         self.tabs = QTabWidget()
@@ -348,19 +389,30 @@ class MainWindow(QMainWindow):
         q_layout.addLayout(q_toolbar)
 
         self.queue_stack = QStackedWidget()
+        queue_empty_page = QWidget()
+        qe_layout = QVBoxLayout(queue_empty_page)
+        qe_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qe_layout.setSpacing(6)
+
+        self.queue_empty_art = QLabel("")
+        self.queue_empty_art.setObjectName("emptyAsciiArt")
+        self.queue_empty_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        qe_layout.addWidget(self.queue_empty_art)
+
         self.queue_empty_lbl = QLabel(
             "Queue is empty\n\nSearch above, paste a YouTube link, or double-click a playlist\nDrag tracks to reorder"
         )
         self.queue_empty_lbl.setObjectName("emptyState")
         self.queue_empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.queue_empty_lbl.setWordWrap(True)
+        qe_layout.addWidget(self.queue_empty_lbl)
 
         self.queue_list = ReorderableListWidget()
         self.queue_delegate = TrackRowDelegate(self._theme, self.queue_list)
         self.queue_list.setItemDelegate(self.queue_delegate)
         self.queue_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
 
-        self.queue_stack.addWidget(self.queue_empty_lbl)
+        self.queue_stack.addWidget(queue_empty_page)
         self.queue_stack.addWidget(self.queue_list)
         q_layout.addWidget(self.queue_stack, stretch=1)
 
@@ -492,138 +544,23 @@ class MainWindow(QMainWindow):
         splitter.setSizes([240, 740])
         main_layout.addWidget(splitter, stretch=1)
 
-        # 4) Balanced 3-Zone Player Deck (Apple HIG / M3 Media Controls)
-        player_bar = QFrame()
-        player_bar.setObjectName("playerBar")
-        pb_layout = QVBoxLayout(player_bar)
-        pb_layout.setContentsMargins(14, 10, 14, 10)
-        pb_layout.setSpacing(8)
+        # 4) Modular Bottom Player Deck (Seek Ruler, Track Info, Centered Transport, Audio & Tray)
+        self.deck = PlayerDeckWidget(self._theme, self)
+        main_layout.addWidget(self.deck)
 
-        # Row 1: Full-width Seek Bar with tabular monospace timestamps
-        seek_row = QHBoxLayout()
-        seek_row.setSpacing(10)
-        self.elapsed_label = QLabel("00:00")
-        self.elapsed_label.setObjectName("monoTime")
-        self.elapsed_label.setFixedWidth(44)
-        self.seek_slider = SeekSlider(Qt.Orientation.Horizontal)
-        self.seek_slider.setRange(0, 0)
-        self.duration_label = QLabel("--:--")
-        self.duration_label.setObjectName("monoTime")
-        self.duration_label.setFixedWidth(44)
-        self.duration_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        seek_row.addWidget(self.elapsed_label)
-        seek_row.addWidget(self.seek_slider, stretch=1)
-        seek_row.addWidget(self.duration_label)
-        pb_layout.addLayout(seek_row)
-
-        # Row 2: Left (Track Info) | Center (Transport) | Right (EQ, Status, Volume, Tray)
-        deck_row = QHBoxLayout()
-        deck_row.setSpacing(12)
-
-        # Left zone: 2-line track info
-        left_info = QWidget()
-        left_info.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        left_info.setMinimumWidth(180)
-        li_layout = QVBoxLayout(left_info)
-        li_layout.setContentsMargins(0, 0, 0, 0)
-        li_layout.setSpacing(2)
-
-        self.now_playing_label = ElidedLabel("Not playing")
-        self.now_playing_label.setObjectName("trackTitle")
-        self.now_playing_artist = ElidedLabel("Idle")
-        self.now_playing_artist.setObjectName("mutedLabel")
-        li_layout.addWidget(self.now_playing_label)
-        li_layout.addWidget(self.now_playing_artist)
-        deck_row.addWidget(left_info, stretch=1)
-
-        # Center zone: Transport controls (no redundant Stop)
-        transport = QHBoxLayout()
-        transport.setSpacing(6)
-
-        self.shuffle_btn = QPushButton()
-        self.shuffle_btn.setObjectName("iconButton")
-        self.shuffle_btn.setToolTip("Shuffle")
-        self.shuffle_btn.setIconSize(QSize(16, 16))
-
-        self.prev_btn = QPushButton()
-        self.prev_btn.setObjectName("iconButton")
-        self.prev_btn.setToolTip("Previous track")
-        self.prev_btn.setIconSize(QSize(16, 16))
-
-        self.play_btn = QPushButton()
-        self.play_btn.setObjectName("playButton")
-        self.play_btn.setToolTip("Play / Pause (Space)")
-        self.play_btn.setIconSize(QSize(18, 18))
-
-        self.next_btn = QPushButton()
-        self.next_btn.setObjectName("iconButton")
-        self.next_btn.setToolTip("Next track")
-        self.next_btn.setIconSize(QSize(16, 16))
-
-        self.repeat_btn = QPushButton()
-        self.repeat_btn.setObjectName("iconButton")
-        self.repeat_btn.setToolTip("Repeat: Off")
-        self.repeat_btn.setIconSize(QSize(16, 16))
-
-        transport.addWidget(self.shuffle_btn)
-        transport.addWidget(self.prev_btn)
-        transport.addWidget(self.play_btn)
-        transport.addWidget(self.next_btn)
-        transport.addWidget(self.repeat_btn)
-        deck_row.addLayout(transport)
-
-        # Right zone: ASCII EQ + compact Status + Volume + Tray
-        right_zone = QWidget()
-        right_zone.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        rz_layout = QHBoxLayout(right_zone)
-        rz_layout.setContentsMargins(0, 0, 0, 0)
-        rz_layout.setSpacing(8)
-        rz_layout.addStretch(1)
-
-        self.ascii_eq_label = QLabel("──────")
-        self.ascii_eq_label.setObjectName("asciiEq")
-        self.ascii_eq_label.setToolTip("Audio activity (pauses in tray for 0% GPU)")
-        rz_layout.addWidget(self.ascii_eq_label)
-
-        self.status_badge = QLabel("")
-        self.status_badge.setObjectName("statusBadge")
-        self.status_badge.setVisible(False)
-        rz_layout.addWidget(self.status_badge)
-
-        self.mute_btn = QPushButton()
-        self.mute_btn.setObjectName("iconButton")
-        self.mute_btn.setToolTip("Mute / Unmute")
-        self.mute_btn.setIconSize(QSize(16, 16))
-
-        self.volume_slider = QSlider(Qt.Orientation.Horizontal)
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setValue(75)
-        self.volume_slider.setFixedWidth(100)
-
-        self.volume_label = QLabel("75%")
-        self.volume_label.setObjectName("monoTime")
-        self.volume_label.setFixedWidth(34)
-
-        self.tray_btn = QPushButton()
-        self.tray_btn.setObjectName("iconButton")
-        self.tray_btn.setToolTip("Minimize to tray (0% GPU while gaming)")
-        self.tray_btn.setIconSize(QSize(16, 16))
-
-        rz_layout.addWidget(self.mute_btn)
-        rz_layout.addWidget(self.volume_slider)
-        rz_layout.addWidget(self.volume_label)
-        rz_layout.addWidget(self.tray_btn)
-        deck_row.addWidget(right_zone, stretch=1)
-
-        pb_layout.addLayout(deck_row)
-        main_layout.addWidget(player_bar)
+        # Convenience aliases for internal helpers & test compatibility
+        self.play_btn = self.deck.play_btn
+        self.volume_slider = self.deck.volume_slider
+        self.seek_slider = self.deck.seek_slider
+        self.status_badge = self.deck.status_badge
+        self.now_playing_label = self.deck.now_playing_label
+        self.now_playing_artist = self.deck.now_playing_artist
 
     def _refresh_icons(self) -> None:
         """Applies theme-tinted vector icons across every control."""
         t = self._theme
         soft = t.text_soft
         accent = t.accent
-        accent_fg = t.accent_fg
         danger = t.danger
 
         # Search & primary actions
@@ -658,86 +595,96 @@ class MainWindow(QMainWindow):
         self.pl_del_track_btn.setIcon(glyph_icon("trash", soft, 15))
         self.pl_clean_unavail_btn.setIcon(glyph_icon("alert", danger, 14))
 
-        # Transport deck & header
+        # Header utility icons
         self.update_engine_btn.setIcon(glyph_icon("refresh", soft, 15))
-        self.prev_btn.setIcon(glyph_icon("prev", soft, 16))
-        self.next_btn.setIcon(glyph_icon("next", soft, 16))
-        self.tray_btn.setIcon(glyph_icon("tray", soft, 16))
+        self.settings_btn.setIcon(glyph_icon("settings", soft, 15))
 
-        self._update_play_icon()
-        self._update_mode_icons()
-        self._update_volume_icon()
+        # Tray menu icons
+        if hasattr(self, "_act_tray_show"):
+            self._act_tray_show.setIcon(self._app_icon)
+            play_glyph = "pause" if self.queue.is_playing and not self.queue.is_paused else "play"
+            self._act_tray_play.setIcon(glyph_icon(play_glyph, accent, 14))
+            self._act_tray_prev.setIcon(glyph_icon("prev", soft, 14))
+            self._act_tray_next.setIcon(glyph_icon("next", soft, 14))
+            self._act_tray_quit.setIcon(glyph_icon("clear", danger, 14))
 
-    def _update_play_icon(self) -> None:
-        is_playing_active = self._current_status == "Playing"
-        name = "pause" if is_playing_active else "play"
-        self.play_btn.setIcon(glyph_icon(name, self._theme.accent_fg, 18))
+        self.deck.set_theme(t)
+        self.deck.set_modes(self.queue.shuffle, self.queue.repeat_mode)
+        self._sync_audio_controls()
 
-    def _update_mode_icons(self) -> None:
+    def _sync_audio_controls(self) -> None:
+        self.deck.sync_audio_controls(
+            muted=self.queue.muted,
+            duck_active=self.queue.duck_active,
+            duck_percent=self.queue.duck_percent,
+            effective_volume=self.queue.effective_volume,
+            voice_pocket=self.queue.voice_pocket,
+            voice_pocket_db=self.queue.voice_pocket_db,
+            hotkeys=self.hotkeys.bindings,
+        )
         t = self._theme
-        shuf = self.queue.shuffle
-        rep = self.queue.repeat_mode
-
-        self.shuffle_btn.setIcon(glyph_icon("shuffle", t.accent if shuf else t.text_muted, 16))
-        self.shuffle_btn.setProperty("active", shuf)
-        self.shuffle_btn.style().unpolish(self.shuffle_btn)
-        self.shuffle_btn.style().polish(self.shuffle_btn)
-        self.shuffle_btn.setToolTip("Shuffle: On" if shuf else "Shuffle: Off")
-
-        rep_icon = "repeat_one" if rep == RepeatMode.ONE else "repeat"
-        rep_active = rep != RepeatMode.OFF
-        self.repeat_btn.setIcon(glyph_icon(rep_icon, t.accent if rep_active else t.text_muted, 16))
-        self.repeat_btn.setProperty("active", rep_active)
-        self.repeat_btn.style().unpolish(self.repeat_btn)
-        self.repeat_btn.style().polish(self.repeat_btn)
-        rep_tips = {
-            RepeatMode.OFF: "Repeat: Off",
-            RepeatMode.ALL: "Repeat: All",
-            RepeatMode.ONE: "Repeat: One track",
-        }
-        self.repeat_btn.setToolTip(rep_tips[rep])
-
-    def _update_volume_icon(self) -> None:
-        t = self._theme
-        is_muted = self._muted or self.volume_slider.value() == 0
-        self.mute_btn.setIcon(glyph_icon("mute" if is_muted else "volume", t.accent if self._muted else t.text_soft, 16))
-        self.mute_btn.setProperty("active", self._muted)
-        self.mute_btn.style().unpolish(self.mute_btn)
-        self.mute_btn.style().polish(self.mute_btn)
+        if hasattr(self, "_act_tray_duck"):
+            ducked = self.queue.duck_active
+            self._act_tray_duck.setChecked(ducked)
+            self._act_tray_duck.setText("Quick Duck · ON" if ducked else "Quick Duck (focus)")
+            self._act_tray_duck.setIcon(glyph_icon("duck", t.accent if ducked else t.text_muted, 14))
+        if hasattr(self, "_act_tray_vp"):
+            vp = self.queue.voice_pocket
+            self._act_tray_vp.setChecked(vp)
+            self._act_tray_vp.setText("Voice Pocket EQ · ON" if vp else "Voice Pocket EQ")
+            self._act_tray_vp.setIcon(glyph_icon("voice", t.accent if vp else t.text_muted, 14))
+        if hasattr(self, "_act_tray_mute"):
+            muted = self.queue.muted
+            self._act_tray_mute.setChecked(muted)
+            self._act_tray_mute.setText("Mute · ON" if muted else "Mute")
+            self._act_tray_mute.setIcon(
+                glyph_icon("mute" if muted else "volume", t.accent if muted else t.text_soft, 14)
+            )
 
     def _build_tray(self) -> None:
         self.tray_icon = QSystemTrayIcon(self._app_icon, self)
         self.tray_icon.setToolTip("Lite YTM")
 
-        tray_menu = QMenu(self)
-        act_show = QAction("Open Lite YTM", self)
-        act_show.triggered.connect(self._restore_from_tray)
-        tray_menu.addAction(act_show)
-        tray_menu.addSeparator()
+        self.tray_menu = QMenu(self)
+        self._act_tray_show = QAction("Open Lite YTM", self)
+        self._act_tray_show.triggered.connect(self._restore_from_tray)
+        self.tray_menu.addAction(self._act_tray_show)
+        self.tray_menu.addSeparator()
 
-        act_play = QAction("Play / Pause", self)
-        act_play.triggered.connect(self.queue.toggle_play_pause)
-        tray_menu.addAction(act_play)
+        self._act_tray_play = QAction("Play / Pause", self)
+        self._act_tray_play.triggered.connect(self.queue.toggle_play_pause)
+        self.tray_menu.addAction(self._act_tray_play)
 
-        act_prev = QAction("Previous", self)
-        act_prev.triggered.connect(self.queue.prev_track)
-        tray_menu.addAction(act_prev)
+        self._act_tray_prev = QAction("Previous", self)
+        self._act_tray_prev.triggered.connect(self.queue.prev_track)
+        self.tray_menu.addAction(self._act_tray_prev)
 
-        act_next = QAction("Next", self)
-        act_next.triggered.connect(lambda: self.queue.next_track(auto=False))
-        tray_menu.addAction(act_next)
+        self._act_tray_next = QAction("Next", self)
+        self._act_tray_next.triggered.connect(lambda: self.queue.next_track(auto=False))
+        self.tray_menu.addAction(self._act_tray_next)
 
-        tray_menu.addSeparator()
-        act_update = QAction("Update yt-dlp engine", self)
-        act_update.triggered.connect(self._on_update_ytdlp_clicked)
-        tray_menu.addAction(act_update)
+        self.tray_menu.addSeparator()
+        self._act_tray_duck = QAction("Quick Duck (focus)", self)
+        self._act_tray_duck.setCheckable(True)
+        self._act_tray_duck.triggered.connect(self.queue.toggle_duck)
+        self.tray_menu.addAction(self._act_tray_duck)
 
-        tray_menu.addSeparator()
-        act_quit = QAction("Quit", self)
-        act_quit.triggered.connect(self._quit_completely)
-        tray_menu.addAction(act_quit)
+        self._act_tray_vp = QAction("Voice Pocket EQ", self)
+        self._act_tray_vp.setCheckable(True)
+        self._act_tray_vp.triggered.connect(self.queue.toggle_voice_pocket)
+        self.tray_menu.addAction(self._act_tray_vp)
 
-        self.tray_icon.setContextMenu(tray_menu)
+        self._act_tray_mute = QAction("Mute", self)
+        self._act_tray_mute.setCheckable(True)
+        self._act_tray_mute.triggered.connect(self.queue.toggle_mute)
+        self.tray_menu.addAction(self._act_tray_mute)
+
+        self.tray_menu.addSeparator()
+        self._act_tray_quit = QAction("Quit", self)
+        self._act_tray_quit.triggered.connect(self._quit_completely)
+        self.tray_menu.addAction(self._act_tray_quit)
+
+        self.tray_icon.setContextMenu(self.tray_menu)
         self.tray_icon.activated.connect(self._on_tray_activated)
         self.tray_icon.show()
 
@@ -767,6 +714,7 @@ class MainWindow(QMainWindow):
     def _bind_signals(self) -> None:
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
         self.update_engine_btn.clicked.connect(self._on_update_ytdlp_clicked)
+        self.settings_btn.clicked.connect(self._open_settings_dialog)
         self._ytdlp_update_done.connect(self._on_ytdlp_update_done)
         self._ytdlp_update_error.connect(self._on_ytdlp_update_error)
 
@@ -834,22 +782,22 @@ class MainWindow(QMainWindow):
         self.hotkeys.prev_pressed.connect(self.queue.prev_track)
         self.hotkeys.volume_up_pressed.connect(lambda: self.adjust_volume(5))
         self.hotkeys.volume_down_pressed.connect(lambda: self.adjust_volume(-5))
+        self.hotkeys.mute_pressed.connect(self.queue.toggle_mute)
+        self.hotkeys.duck_pressed.connect(self.queue.toggle_duck)
+        self.hotkeys.voice_pocket_pressed.connect(self.queue.toggle_voice_pocket)
 
-        # Player bar controls
-        self.play_btn.clicked.connect(self.queue.toggle_play_pause)
-        self.prev_btn.clicked.connect(self.queue.prev_track)
-        self.next_btn.clicked.connect(lambda: self.queue.next_track(auto=False))
-        self.shuffle_btn.clicked.connect(self.queue.toggle_shuffle)
-        self.repeat_btn.clicked.connect(self.queue.cycle_repeat)
-
-        self.seek_slider.sliderPressed.connect(self._on_seek_start)
-        self.seek_slider.sliderMoved.connect(self._on_seek_drag)
-        self.seek_slider.sliderReleased.connect(self._on_seek_end)
-        self.seek_slider.clicked_value.connect(self._on_seek_click)
-
-        self.volume_slider.valueChanged.connect(self._on_volume_changed)
-        self.mute_btn.clicked.connect(self._on_mute_toggled)
-        self.tray_btn.clicked.connect(self._hide_to_tray)
+        # Player deck controls
+        self.deck.play_pause_clicked.connect(self.queue.toggle_play_pause)
+        self.deck.prev_clicked.connect(self.queue.prev_track)
+        self.deck.next_clicked.connect(lambda: self.queue.next_track(auto=False))
+        self.deck.shuffle_clicked.connect(self.queue.toggle_shuffle)
+        self.deck.repeat_clicked.connect(self.queue.cycle_repeat)
+        self.deck.seek_requested.connect(self.queue.seek)
+        self.deck.volume_changed.connect(self._on_volume_changed)
+        self.deck.mute_clicked.connect(self.queue.toggle_mute)
+        self.deck.duck_clicked.connect(self.queue.toggle_duck)
+        self.deck.voice_pocket_clicked.connect(self.queue.toggle_voice_pocket)
+        self.deck.tray_clicked.connect(self._hide_to_tray)
 
         # Core -> UI updates
         self.queue.queue_changed.connect(self._render_queue)
@@ -858,6 +806,7 @@ class MainWindow(QMainWindow):
         self.queue.state_changed.connect(self._on_state_changed)
         self.queue.playback_error.connect(self._on_playback_error)
         self.queue.modes_changed.connect(self._on_modes_changed)
+        self.queue.audio_settings_changed.connect(self._sync_audio_controls)
 
         self.engine.position_changed.connect(self._on_position_changed)
         self.engine.duration_changed.connect(self._on_duration_changed)
@@ -865,16 +814,7 @@ class MainWindow(QMainWindow):
     # ── Status Helper ──────────────────────────────────────────────────────
 
     def _set_badge(self, text: str, tooltip: str = "") -> None:
-        clean = text.strip()
-        if not clean or clean == "Playing":
-            self.status_badge.setVisible(False)
-            self.status_badge.setText("")
-            self.status_badge.setToolTip("")
-            return
-        short = clean if len(clean) <= 44 else clean[:41] + "…"
-        self.status_badge.setText(short)
-        self.status_badge.setToolTip(tooltip or clean)
-        self.status_badge.setVisible(True)
+        self.deck.set_badge(text, tooltip)
 
     # ── Search & URL Handling ──────────────────────────────────────────────
 
@@ -1374,13 +1314,25 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.setStyleSheet(build_stylesheet(self._theme))
-        self._root_canvas.set_colors(self._theme.void, self._theme.dot_color)
+        self._root_canvas.set_theme(self._theme)
+        self._header_strip.set_theme(self._theme)
+        self._left_panel.set_theme(self._theme)
+        self._brand_lbl.setText(self._theme.header_brand)
+        self._meta_lbl.setText(self._theme.header_meta)
         self.queue_delegate.set_theme(self._theme)
         self.pl_delegate.set_theme(self._theme)
+
+        art = _EMPTY_ASCII_ART.get(self._theme.bg_pattern, "")
+        self.queue_empty_art.setText(art)
+        self.queue_empty_art.setVisible(bool(art))
+
         self._app_icon = create_app_icon(self._theme)
         self.setWindowIcon(self._app_icon)
         if hasattr(self, "tray_icon"):
             self.tray_icon.setIcon(self._app_icon)
+        if self.testAttribute(Qt.WidgetAttribute.WA_WState_Created):
+            apply_windows_titlebar_theme(int(self.winId()), self._theme)
+
         self._refresh_icons()
         if save:
             self.storage.set_state("theme", self._theme.key)
@@ -1390,89 +1342,74 @@ class MainWindow(QMainWindow):
     # ── Playback & Slider Sync ─────────────────────────────────────────────
 
     def _on_current_track_changed(self, track: Track | None, _index: int) -> None:
+        self.deck.set_track(track)
         if track is None:
-            self.now_playing_label.setText("Not playing")
-            self.now_playing_artist.setText("Idle")
             self.tray_icon.setToolTip("Lite YTM")
-            self.elapsed_label.setText("00:00")
-            self.duration_label.setText("--:--")
-            self.seek_slider.setRange(0, 0)
-            self._duration_sec = 0.0
-            return
-
-        self.now_playing_label.setText(track.title)
-        self.now_playing_label.setToolTip(track.title)
-        self.now_playing_artist.setText(track.artist)
-        self.tray_icon.setToolTip(f"Lite YTM\n{track.title} — {track.artist}")
-        if track.duration > 0:
-            self._duration_sec = float(track.duration)
-            self.seek_slider.setRange(0, track.duration)
-            self.duration_label.setText(format_duration(track.duration))
         else:
-            self._duration_sec = 0.0
-            self.seek_slider.setRange(0, 0)
-            self.duration_label.setText("--:--")
-        self.elapsed_label.setText("00:00")
-        self.seek_slider.setValue(0)
+            self.tray_icon.setToolTip(f"Lite YTM\n{track.title} — {track.artist}")
 
     def _on_state_changed(self, status: str) -> None:
-        self._current_status = status
-        self._update_play_icon()
-        if status == "Playing":
-            self._set_badge("")
-            self.ascii_eq_label.setText(_ASCII_EQ_FRAMES[self._eq_step])
-        else:
-            self.ascii_eq_label.setText("──────")
-            self._set_badge("" if status == "Idle" else status)
+        self.deck.set_status(status)
+        if hasattr(self, "_act_tray_play"):
+            glyph = "pause" if status == "Playing" else "play"
+            self._act_tray_play.setIcon(glyph_icon(glyph, self._theme.accent, 14))
 
     def _on_playback_error(self, message: str) -> None:
         # Non-blocking status update (never interrupts full-screen games)
         self._set_badge(message, tooltip=message)
 
-    def _on_modes_changed(self, _shuffle: bool, _repeat: RepeatMode) -> None:
-        self._update_mode_icons()
+    def _on_modes_changed(self, shuffle: bool, repeat: RepeatMode) -> None:
+        self.deck.set_modes(shuffle, repeat)
 
     def _on_position_changed(self, pos: float) -> None:
-        if self.isVisible() and self.queue.is_playing and not self.queue.is_paused:
-            self._eq_step = (self._eq_step + 1) % len(_ASCII_EQ_FRAMES)
-            self.ascii_eq_label.setText(_ASCII_EQ_FRAMES[self._eq_step])
-        if self._is_seeking:
-            return
-        self.elapsed_label.setText(format_duration(pos))
-        if self._duration_sec > 0:
-            self.seek_slider.blockSignals(True)
-            self.seek_slider.setValue(int(pos))
-            self.seek_slider.blockSignals(False)
+        animate = self.isVisible() and self.queue.is_playing and not self.queue.is_paused
+        self.deck.set_position(pos, animate_meter=animate)
 
     def _on_duration_changed(self, duration: float) -> None:
-        if duration > 0:
-            self._duration_sec = duration
-            self.seek_slider.setRange(0, int(duration))
-            self.duration_label.setText(format_duration(duration))
-
-    def _on_seek_start(self) -> None:
-        self._is_seeking = True
-
-    def _on_seek_drag(self, value: int) -> None:
-        self.elapsed_label.setText(format_duration(value))
-
-    def _on_seek_end(self) -> None:
-        self._is_seeking = False
-        self.queue.seek(float(self.seek_slider.value()))
-
-    def _on_seek_click(self, value: int) -> None:
-        self.elapsed_label.setText(format_duration(value))
-        self.queue.seek(float(value))
+        self.deck.set_duration(duration)
 
     def _on_volume_changed(self, value: int) -> None:
-        self.volume_label.setText(f"{value}%")
         self.queue.set_volume(value)
-        self._update_volume_icon()
+        self._sync_audio_controls()
 
-    def _on_mute_toggled(self) -> None:
-        self._muted = not self._muted
-        self.queue.set_mute(self._muted)
-        self._update_volume_icon()
+    def _open_settings_dialog(self) -> None:
+        # Temporarily release global hotkeys while recording new ones so old combos don't fire
+        if self._enable_hotkeys:
+            self.hotkeys.unregister_all()
+
+        dlg = SettingsDialog(
+            self._theme,
+            voice_pocket=self.queue.voice_pocket,
+            voice_pocket_db=self.queue.voice_pocket_db,
+            loudnorm=self.queue.loudnorm,
+            duck_percent=self.queue.duck_percent,
+            hotkeys=self.hotkeys.bindings,
+            hotkey_status=self.hotkeys.registration_status,
+            parent=self,
+        )
+        accepted = dlg.exec() == SettingsDialog.DialogCode.Accepted
+        if accepted:
+            vals = dlg.get_values()
+            self.queue.set_voice_pocket(bool(vals["voice_pocket"]), int(vals["voice_pocket_db"]))
+            self.queue.set_loudnorm(bool(vals["loudnorm"]))
+            self.queue.set_duck_percent(int(vals["duck_percent"]))
+            new_hotkeys = vals["hotkeys"]
+            if isinstance(new_hotkeys, dict):
+                self.storage.set_state("hotkeys", new_hotkeys)
+                if self._enable_hotkeys:
+                    status = self.hotkeys.register(int(self.winId()), bindings=new_hotkeys)
+                    failed = [k for k, ok in status.items() if not ok]
+                    if failed:
+                        self._set_badge(f"Hotkey conflict ({len(failed)})", ", ".join(failed))
+                    else:
+                        self._set_badge("Settings saved")
+                else:
+                    self.hotkeys._bindings = dict(new_hotkeys)
+        else:
+            if self._enable_hotkeys:
+                self.hotkeys.register(int(self.winId()))
+
+        self._sync_audio_controls()
 
     def _sync_action_states(self) -> None:
         """Keeps button enabled/disabled states strictly aligned with current selections (Apple HIG)."""
@@ -1559,6 +1496,8 @@ class MainWindow(QMainWindow):
             pass
 
     def _restore_from_tray(self) -> None:
+        if self._cleaned_up:
+            return
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -1572,6 +1511,10 @@ class MainWindow(QMainWindow):
                 self._hide_to_tray()
             else:
                 self._restore_from_tray()
+
+    def showEvent(self, event: QShowEvent) -> None:
+        super().showEvent(event)
+        apply_windows_titlebar_theme(int(self.winId()), self._theme)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if not self._force_quit and self.tray_icon.isVisible():
@@ -1616,3 +1559,4 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self.tray_icon.hide()
+        self.exited.emit()

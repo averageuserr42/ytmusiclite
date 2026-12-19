@@ -5,11 +5,15 @@ import time
 import unittest
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
+from app.hotkeys import DEFAULT_HOTKEYS, format_qt_key_event, normalize_hotkey, parse_hotkey
 from app.models import Track
+from app.mpv_engine import build_audio_filters
 from app.single_instance import SingleInstanceGuard
 from app.ui.main_window import MainWindow
+from app.ui.settings_dialog import SettingsDialog
 from app.updater import find_external_ytdlp, parse_sha256sums
 
 
@@ -69,7 +73,7 @@ class TestRuntimeAndUI(unittest.TestCase):
 
                 # Resize and close cleanly -> layout persisted
                 win.resize(910, 610)
-                win._apply_theme("flowcore_cyber", save=True)
+                win._apply_theme("cyberpunk_pulse", save=True)
             finally:
                 win._quit_completely()
                 _pump(0.1)
@@ -77,7 +81,7 @@ class TestRuntimeAndUI(unittest.TestCase):
             # Reopen and verify theme + layout persisted
             win2 = MainWindow(data_dir=data_dir, enable_hotkeys=False)
             try:
-                self.assertEqual(win2._theme.key, "flowcore_cyber")
+                self.assertEqual(win2._theme.key, "cyberpunk_pulse")
                 self.assertIsNotNone(win2.storage.get_state("window_geometry"))
                 self.assertIsNotNone(win2.storage.get_state("splitter_sizes"))
             finally:
@@ -102,6 +106,116 @@ class TestRuntimeAndUI(unittest.TestCase):
             fake_exe.parent.mkdir(parents=True, exist_ok=True)
             fake_exe.write_bytes(b"MZ")
             self.assertEqual(find_external_ytdlp(d), fake_exe)
+
+    def test_hotkey_parsing_and_audio_filters(self) -> None:
+        self.assertEqual(normalize_hotkey("ctrl + shift + d"), "Ctrl+Shift+D")
+        self.assertEqual(normalize_hotkey("f8"), "F8")
+        self.assertEqual(normalize_hotkey("invalid+key+combo"), "")
+        self.assertIsNotNone(parse_hotkey("Ctrl+Alt+M"))
+        self.assertIsNotNone(parse_hotkey("F9"))
+        self.assertIsNone(parse_hotkey(""))
+
+        # Bare letter rejected; F-key allowed; modified letter allowed
+        self.assertIsNone(format_qt_key_event(Qt.KeyboardModifier.NoModifier, int(Qt.Key.Key_M)))
+        self.assertEqual(format_qt_key_event(Qt.KeyboardModifier.NoModifier, int(Qt.Key.Key_F8)), "F8")
+        self.assertEqual(
+            format_qt_key_event(
+                Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+                int(Qt.Key.Key_D),
+            ),
+            "Ctrl+Shift+D",
+        )
+
+        # Audio filter builder
+        self.assertEqual(build_audio_filters(False, 5, False), [])
+        f_both = build_audio_filters(True, 5, True)
+        self.assertEqual(len(f_both), 2)
+        self.assertIn("equalizer=f=2200", f_both[0])
+        self.assertIn("dynaudnorm", f_both[1])
+
+    def test_settings_dialog_deduplicates_hotkeys(self) -> None:
+        from app.ui.styles import get_theme
+
+        dlg = SettingsDialog(
+            get_theme("ascii_night"),
+            voice_pocket=True,
+            voice_pocket_db=5,
+            loudnorm=True,
+            duck_percent=20,
+            hotkeys=dict(DEFAULT_HOTKEYS),
+            hotkey_status={k: True for k in DEFAULT_HOTKEYS},
+        )
+        # Assign Ctrl+Alt+M (currently on 'mute') to 'duck' -> 'mute' should clear automatically
+        dlg._capture_buttons["duck"].set_binding("Ctrl+Alt+M")
+        dlg._on_binding_captured("duck", "Ctrl+Alt+M")
+        vals = dlg.get_values()
+        self.assertEqual(vals["hotkeys"]["duck"], "Ctrl+Alt+M")
+        self.assertEqual(vals["hotkeys"]["mute"], "")
+        self.assertTrue(vals["voice_pocket"])
+        self.assertEqual(vals["duck_percent"], 20)
+        dlg.close()
+
+    def test_all_themes_and_player_deck_lifecycle(self) -> None:
+        from app.ui.styles import THEMES, get_theme
+
+        # Legacy theme keys gracefully migrate to Cyberpunk Pulse
+        self.assertEqual(get_theme("flowcore_cyber").key, "cyberpunk_pulse")
+        self.assertEqual(get_theme("flowcore_neon").key, "cyberpunk_pulse")
+
+        with tempfile.TemporaryDirectory() as td:
+            win = MainWindow(data_dir=Path(td), enable_hotkeys=False)
+            try:
+                # Streamlined tray menu: no Settings or Update entries, and every action has an icon
+                tray_texts = [a.text() for a in win.tray_menu.actions() if not a.isSeparator()]
+                self.assertFalse(any("Settings" in t or "Update" in t for t in tray_texts))
+                for act in win.tray_menu.actions():
+                    if not act.isSeparator():
+                        self.assertFalse(act.icon().isNull(), f"Missing icon on tray action: {act.text()}")
+
+                for key, tokens in THEMES.items():
+                    win._apply_theme(key, save=False)
+                    self.assertEqual(win._theme.key, key)
+                    self.assertEqual(win.queue_empty_art.isHidden(), tokens.bg_pattern == "flat")
+
+                # Exercise modular PlayerDeckWidget updates
+                track = Track("dQw4w9WgXcQ", "Tenebre Rosso Sangue", "KEYGEN CHURCH", 268)
+                win.deck.set_track(track)
+                win.deck.set_status("Playing")
+                win.deck.set_position(42.0, animate_meter=True)
+                self.assertEqual(win.deck.elapsed_label.text(), "00:42")
+                self.assertEqual(win.deck.duration_label.text(), "04:28")
+                self.assertTrue(win.deck.audio_meter._playing)
+
+                win.deck.set_status("Paused")
+                self.assertFalse(win.deck.audio_meter._playing)
+                self.assertEqual(win.deck.status_badge.text(), "Paused")
+            finally:
+                win._quit_completely()
+                _pump(0.1)
+
+    def test_quit_completely_releases_guard_and_blocks_resurrection(self) -> None:
+        name = f"lite_ytm_test_quit_{time.time_ns()}"
+        guard1 = SingleInstanceGuard(server_name=name)
+        guard2 = SingleInstanceGuard(server_name=name)
+        self.assertTrue(guard1.try_acquire())
+        exited = [False]
+        with tempfile.TemporaryDirectory() as td:
+            win = MainWindow(data_dir=Path(td), enable_hotkeys=False)
+            win.exited.connect(guard1.release)
+            win.exited.connect(lambda: exited.__setitem__(0, True))
+            win._quit_completely()
+            _pump(0.1)
+
+            self.assertTrue(exited[0])
+            # Cleaned-up window must refuse resurrection
+            win._restore_from_tray()
+            self.assertFalse(win.isVisible())
+            # New instance must immediately acquire lock without hitting a zombie socket
+            try:
+                self.assertTrue(guard2.try_acquire())
+            finally:
+                guard2.release()
+                guard1.release()
 
 
 if __name__ == "__main__":

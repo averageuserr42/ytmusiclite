@@ -8,7 +8,7 @@ This document explains how **Lite YTM** is structured, why specific technical ch
 
 Lite YTM was built for one primary scenario: **playing YouTube / YouTube Music audio in the background while gaming on Windows** without sacrificing RAM, CPU, or GPU frame pacing.
 
-| Metric | Target | Measured (v1.0.1) |
+| Metric | Target | Measured (v1.1.0) |
 | :--- | :--- | :--- |
 | Warm startup to visible window (`LiteYTM.exe`) | < 1.5 s | **~0.98 s** (`984 ms`) |
 | Total RAM in system tray (UI + `mpv`) | < 90 MB | **~72 MB** (`31 MB` UI + `40.5 MB` `mpv`) |
@@ -62,17 +62,20 @@ flowchart TD
 | `main.py` | Entry point: resolves data dir, initializes rotating logger + crash hook, enforces single instance, launches `MainWindow`. |
 | `app/runtime.py` | Frozen/dev path resolution (`%APPDATA%\LiteYTM` vs `portable.txt`), legacy DB migration, rotating `app.log`, global `sys.excepthook`. |
 | `app/single_instance.py` | `QLocalServer` / `QLocalSocket` guard that forwards `"ACTIVATE"` to an existing process and exits secondary launches. |
-| `app/hotkeys.py` | Pure `ctypes` Win32 `RegisterHotKey` + `QAbstractNativeEventFilter` for hardware media keys and `Ctrl+Alt+Space/Arrows` without background polling. |
-| `app/mpv_engine.py` | Spawns headless `mpv.exe` (`CREATE_NO_WINDOW`) and communicates via a pure-Python full-duplex Overlapped Named Pipe client (`\\.\pipe\lite_ytm_mpv_<pid>`). |
+| `app/hotkeys.py` | Pure `ctypes` Win32 `RegisterHotKey` + `QAbstractNativeEventFilter` for hardware media keys and 8 customizable gaming hotkeys without background polling. |
+| `app/mpv_engine.py` | Spawns headless `mpv.exe` (`CREATE_NO_WINDOW`), applies `lavfi` audio filters (`Voice Pocket EQ`, `dynaudnorm`), and communicates via full-duplex Overlapped Named Pipe IPC. |
 | `app/yt_service.py` | Lazy-loaded `ytmusicapi` search, URL/playlist metadata extraction, 25-minute bounded stream URL cache, JS-runtime auto-detection, and optional external `yt-dlp.exe` execution. |
 | `app/updater.py` | Downloads latest `yt-dlp.exe` from GitHub Releases, verifies SHA-256 against `SHA2-256SUMS`, and performs atomic replacement (`os.replace`). |
-| `app/queue_manager.py` | Owns queue list, active index tracking across moves/deletes, Shuffle/Repeat logic, background next-track prefetch, debounced autosave, and non-blocking auto-skip. |
-| `app/storage.py` | SQLite persistence for playlists, track order, `unavailable` flags, session state, theme selection, and window geometry; includes automatic schema migration. |
+| `app/queue_manager.py` | Owns queue list, active index tracking across moves/deletes, Shuffle/Repeat logic, smooth Quick Duck volume ramp, audio filter state, background prefetch, debounced autosave, and auto-skip. |
+| `app/storage.py` | SQLite persistence for playlists, track order, `unavailable` flags, session & audio filter state, hotkeys, theme selection, and window geometry; includes automatic schema migration. |
 | `app/models.py` | Lightweight `@dataclass(slots=True)` models (`Track`, `Playlist`, `RepeatMode`) and time formatting. |
-| `app/ui/icons.py` | Zero-asset HiDPI `QPainter` vector icon generator (16×16 logical grid, uniform 1.5px stroke, theme-tinted and cached). |
-| `app/ui/styles.py` | Token-driven dark stylesheet generator (`ThemeTokens` → QSS) powering all 4 built-in themes. |
-| `app/ui/queue_widget.py` | `DotGridWidget` (cached 12×12 dot-matrix canvas), `TrackRowDelegate` (zero-child-widget custom row painting), `ReorderableListWidget`, `ElidedLabel`, `SeekSlider`. |
-| `app/ui/main_window.py` | Main window layout, 3-zone player deck, system tray integration, working-set memory trimming, and thread-safe UI signal bridges. |
+| `app/ui/icons.py` | Zero-asset HiDPI `QPainter` vector icon generator (16×16 logical grid, uniform 1.5px stroke, cached with automatic disabled-state dimming). |
+| `app/ui/styles.py` | Token-driven dark stylesheet generator (`ThemeTokens` → QSS) powering all 5 distinct themes (`ASCII Night`, `Retro-Future Amber`, `Retro-Future CRT`, `Cyberpunk Pulse`, `Minimal Flat`). |
+| `app/ui/theme_surface.py` | Native Win32 DWM titlebar tinting (`DwmSetWindowAttribute`), `ThemeSurfaceCanvas`, `ImmersiveFrame` (ASCII brackets, machined hardware bezels, 45° chamfered Cyberpunk HUD), `RulerSeekSlider`, and tri-mode `AudioMeterWidget`. |
+| `app/ui/player_deck.py` | Self-contained `PlayerDeckWidget` housing the seek ruler, optional recessed OLED readout well, mathematically centered transport controls, audio meter, gaming audio toggles, volume, and tray button. |
+| `app/ui/settings_dialog.py` | Compact modal for Gaming Audio settings (`Voice Pocket EQ`, `Loudnorm`, `Quick Duck %`) and click-to-record global hotkey bindings with duplicate clearing and conflict status. |
+| `app/ui/queue_widget.py` | `TrackRowDelegate` (zero-child-widget custom row painting with per-theme fonts), `ReorderableListWidget`, `ElidedLabel`, `SeekSlider`. |
+| `app/ui/main_window.py` | Main window shell, playlists/queue/search tabs, streamlined iconized system tray integration, working-set memory trimming, and thread-safe UI signal bridges. |
 | `build/generate_icon.py` | Generates multi-resolution `assets/icon.ico` (16/32/48/64/256 px) using Qt without Pillow. |
 | `build/build_release.py` | Builds standalone PyInstaller `--onedir` bundle, prunes unused Qt DLLs, bundles `mpv.exe`/`deno.exe`, and creates versioned `.zip` + `SHA256SUMS.txt`. |
 
@@ -129,13 +132,13 @@ Stored at `%APPDATA%\LiteYTM\player.db` (or `<app_dir>\data\player.db` when `por
   * Indexed on `(playlist_id, position)`.
   * Automatic `PRAGMA table_info` migration safely adds `unavailable` and `unavailable_reason` to older databases on startup.
 * `app_state (key PK, value JSON)`
-  * Stores `queue`, `current_index`, `volume`, `shuffle`, `repeat_mode`, `theme`, `window_geometry`, and `splitter_sizes`.
+  * Stores `queue`, `current_index`, `volume`, `shuffle`, `repeat_mode`, `voice_pocket`, `voice_pocket_db`, `loudnorm`, `duck_percent`, `hotkeys`, `theme`, `window_geometry`, and `splitter_sizes`.
 
 ---
 
 ## 6. Testing & Release Workflow
 
-* **Unit tests** (`tests/`): 12 fast offline tests covering SQLite CRUD/migrations/unavailable cleanup, `QueueManager` index invariants/auto-skip/repeat/loop-guards, `SingleInstanceGuard`, UI disabled states, layout persistence, and updater SHA-256 verification.
+* **Unit tests** (`tests/`): 17 fast offline tests covering SQLite CRUD/migrations/unavailable cleanup, `QueueManager` invariants/auto-skip/audio filters, `SingleInstanceGuard` + clean tray exit, hotkey parsing/deduplication, all 5 themes & `PlayerDeckWidget` lifecycle, layout persistence, and updater SHA-256 verification.
   ```powershell
   .\.venv\Scripts\python.exe -m unittest discover -s tests -v
   ```

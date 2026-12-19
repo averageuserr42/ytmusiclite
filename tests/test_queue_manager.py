@@ -51,6 +51,9 @@ class FakeEngine(QObject):
     def set_mute(self, m: bool) -> None:
         self.muted = m
 
+    def set_audio_filters(self, filters: list[str]) -> None:
+        self.audio_filters = list(filters)
+
     def toggle_pause(self) -> None:
         pass
 
@@ -186,6 +189,48 @@ class TestQueueManager(unittest.TestCase):
             self.assertEqual(qm.current_index, 0)
         finally:
             qm.shutdown()
+
+    def test_duck_voice_pocket_and_loudnorm_persistence(self) -> None:
+        qm = QueueManager(self.engine, FakeYTService(), self.storage)
+        try:
+            self.engine.start()
+            qm.set_volume(80)
+            qm.set_duck_percent(25)
+            self.assertEqual(qm.effective_volume, 80)
+
+            qm.set_duck(True)
+            self.assertTrue(qm.duck_active)
+            self.assertEqual(qm.effective_volume, 20)
+            _pump(0.3)
+            self.assertEqual(self.engine.volume, 20)
+
+            # Volume never increases when ducked even at very low base volume
+            qm.set_volume(8)
+            self.assertEqual(qm.effective_volume, 2)
+
+            qm.set_duck(False)
+            _pump(0.3)
+            self.assertEqual(self.engine.volume, 8)
+
+            qm.set_voice_pocket(True, cut_db=7)
+            qm.set_loudnorm(True)
+            self.assertEqual(len(self.engine.audio_filters), 2)
+            self.assertIn("g=-7", self.engine.audio_filters[0])
+            self.assertIn("dynaudnorm", self.engine.audio_filters[1])
+        finally:
+            qm.shutdown()
+
+        # Reload in fresh QueueManager -> filters & duck_percent restored
+        qm2 = QueueManager(FakeEngine(), FakeYTService(), self.storage)
+        try:
+            qm2.restore_session()
+            self.assertTrue(qm2.voice_pocket)
+            self.assertEqual(qm2.voice_pocket_db, 7)
+            self.assertTrue(qm2.loudnorm)
+            self.assertEqual(qm2.duck_percent, 25)
+            self.assertFalse(qm2.duck_active)  # Never starts stuck in ducked state
+        finally:
+            qm2.shutdown()
 
 
 if __name__ == "__main__":

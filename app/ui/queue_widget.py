@@ -7,10 +7,10 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QKeyEvent,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPaintEvent,
-    QPixmap,
     QPolygonF,
 )
 from PySide6.QtWidgets import (
@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
-    QWidget,
 )
 
 from app.ui.styles import ThemeTokens
@@ -36,41 +35,6 @@ ROLE_IS_ACTIVE = Qt.ItemDataRole.UserRole + 5
 ROLE_UNAVAILABLE = Qt.ItemDataRole.UserRole + 6
 
 
-class DotGridWidget(QWidget):
-    """Lightweight central canvas with a cached ASCII dot-matrix wallpaper background (0% GPU in tray)."""
-
-    def __init__(self, bg_color: str = "#0B0D10", dot_color: str = "#232B36", parent=None) -> None:
-        super().__init__(parent)
-        self._bg_color = bg_color
-        self._dot_color = dot_color
-        self._tile: QPixmap | None = None
-        self._rebuild_tile()
-
-    def set_colors(self, bg_color: str, dot_color: str) -> None:
-        if bg_color == self._bg_color and dot_color == self._dot_color:
-            return
-        self._bg_color = bg_color
-        self._dot_color = dot_color
-        self._rebuild_tile()
-        self.update()
-
-    def _rebuild_tile(self) -> None:
-        tile = QPixmap(12, 12)
-        tile.fill(QColor(self._bg_color))
-        painter = QPainter(tile)
-        painter.setPen(QColor(self._dot_color))
-        painter.drawPoint(2, 2)
-        painter.end()
-        self._tile = tile
-
-    def paintEvent(self, event: QPaintEvent) -> None:
-        if self._tile is None:
-            return
-        painter = QPainter(self)
-        painter.drawTiledPixmap(event.rect(), self._tile, event.rect().topLeft())
-        painter.end()
-
-
 class TrackRowDelegate(QStyledItemDelegate):
     """
     Renders clean, Apple HIG / M3-aligned track rows without creating per-row child widgets:
@@ -80,15 +44,21 @@ class TrackRowDelegate(QStyledItemDelegate):
     def __init__(self, theme: ThemeTokens, parent=None) -> None:
         super().__init__(parent)
         self._theme = theme
-        self._mono_font = QFont("Cascadia Mono", 10)
+        self._rebuild_fonts()
+
+    def _rebuild_fonts(self) -> None:
+        t = self._theme
+        ui_pt = 9 if t.ui_font == "Consolas" else 10
+        self._mono_font = QFont(t.mono_font, 9)
         self._mono_font.setStyleHint(QFont.StyleHint.Monospace)
-        self._title_font = QFont("Segoe UI", 10)
-        self._title_bold_font = QFont("Segoe UI", 10)
+        self._title_font = QFont(t.ui_font, ui_pt)
+        self._title_bold_font = QFont(t.ui_font, ui_pt)
         self._title_bold_font.setWeight(QFont.Weight.DemiBold)
-        self._artist_font = QFont("Segoe UI", 10)
+        self._artist_font = QFont(t.ui_font, ui_pt)
 
     def set_theme(self, theme: ThemeTokens) -> None:
         self._theme = theme
+        self._rebuild_fonts()
 
     def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex) -> QSize:
         return QSize(option.rect.width(), 34)
@@ -107,7 +77,13 @@ class TrackRowDelegate(QStyledItemDelegate):
         bg_rect = rect.adjusted(1, 1, -1, -1)
         if is_selected:
             painter.fillRect(bg_rect, QColor(self._theme.surface_active))
-            painter.fillRect(QRect(bg_rect.left(), bg_rect.top(), 2, bg_rect.height()), QColor(self._theme.accent))
+            if self._theme.frame_style == "cyber_chamfer":
+                bar_grad = QLinearGradient(bg_rect.left(), bg_rect.top(), bg_rect.left(), bg_rect.bottom())
+                bar_grad.setColorAt(0.0, QColor(self._theme.accent))
+                bar_grad.setColorAt(1.0, QColor(self._theme.grad_end or self._theme.border_strong))
+                painter.fillRect(QRect(bg_rect.left(), bg_rect.top(), 3, bg_rect.height()), bar_grad)
+            else:
+                painter.fillRect(QRect(bg_rect.left(), bg_rect.top(), 2, bg_rect.height()), QColor(self._theme.accent))
         elif is_hovered:
             painter.fillRect(bg_rect, QColor(self._theme.surface_hover))
 
@@ -120,12 +96,21 @@ class TrackRowDelegate(QStyledItemDelegate):
         left_w = 34
         left_rect = QRect(rect.left() + 8, rect.top(), left_w, rect.height())
         if is_active and not is_unavail:
-            cx = left_rect.left() + 10
-            cy = rect.center().y()
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(self._theme.accent))
-            tri = QPolygonF([QPointF(cx - 3.5, cy - 4.5), QPointF(cx - 3.5, cy + 4.5), QPointF(cx + 4.5, cy)])
-            painter.drawPolygon(tri)
+            if self._theme.frame_style == "ascii_tui":
+                painter.setFont(self._mono_font)
+                painter.setPen(QColor(self._theme.accent))
+                painter.drawText(
+                    left_rect,
+                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                    ">>",
+                )
+            else:
+                cx = left_rect.left() + 10
+                cy = rect.center().y()
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(self._theme.accent))
+                tri = QPolygonF([QPointF(cx - 3.5, cy - 4.5), QPointF(cx - 3.5, cy + 4.5), QPointF(cx + 4.5, cy)])
+                painter.drawPolygon(tri)
         else:
             painter.setFont(self._mono_font)
             painter.setPen(QColor(self._theme.danger if is_unavail else self._theme.text_muted))

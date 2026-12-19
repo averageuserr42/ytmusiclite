@@ -30,6 +30,8 @@ def main() -> int:
 
     window = MainWindow(data_dir=data_dir)
     guard.activate_requested.connect(window._restore_from_tray)
+    window.exited.connect(guard.release)
+    window.exited.connect(app.quit)
     app.aboutToQuit.connect(guard.release)
 
     window.show()

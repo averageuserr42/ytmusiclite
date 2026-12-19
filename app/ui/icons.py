@@ -18,25 +18,29 @@ def icon(name: str, color: str, size: int = 16, filled: bool = False) -> QIcon:
         return cached
 
     dpr = 2  # Render at 2x for crisp edges on standard & HiDPI Windows displays
-    pm = QPixmap(size * dpr, size * dpr)
-    pm.setDevicePixelRatio(dpr)
-    pm.fill(Qt.GlobalColor.transparent)
+    def _render(alpha: float) -> QPixmap:
+        pm = QPixmap(size * dpr, size * dpr)
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
 
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    # Normalize coordinate system to 16x16 logical space
-    scale = size / 16.0
-    p.scale(scale, scale)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        scale = size / 16.0
+        p.scale(scale, scale)
 
-    c = QColor(color)
-    pen = QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
-    p.setPen(pen)
-    p.setBrush(c if filled else Qt.BrushStyle.NoBrush)
+        c = QColor(color)
+        if alpha < 1.0:
+            c.setAlphaF(c.alphaF() * alpha)
+        pen = QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap, Qt.PenJoinStyle.MiterJoin)
+        p.setPen(pen)
+        p.setBrush(c if filled else Qt.BrushStyle.NoBrush)
 
-    _draw_glyph(p, name, c, filled)
-    p.end()
+        _draw_glyph(p, name, c, filled)
+        p.end()
+        return pm
 
-    qicon = QIcon(pm)
+    qicon = QIcon(_render(1.0))
+    qicon.addPixmap(_render(0.34), QIcon.Mode.Disabled)
     if len(_ICON_CACHE) > 256:
         _ICON_CACHE.clear()
     _ICON_CACHE[cache_key] = qicon
@@ -222,3 +226,28 @@ def _draw_glyph(p: QPainter, name: str, c: QColor, filled: bool) -> None:
         p.drawArc(QRectF(2.6, 2.6, 10.8, 10.8), 35 * 16, 290 * 16)
         p.drawLine(QPointF(10.8, 2.6), QPointF(13.4, 3.2))
         p.drawLine(QPointF(13.0, 6.0), QPointF(13.4, 3.2))
+
+    elif name == "settings":
+        # Clean 3-slider control glyph (Material / HIG crispness at 16x16)
+        p.drawLine(QPointF(2.5, 4.2), QPointF(13.5, 4.2))
+        p.drawLine(QPointF(2.5, 8.0), QPointF(13.5, 8.0))
+        p.drawLine(QPointF(2.5, 11.8), QPointF(13.5, 11.8))
+        p.setBrush(c)
+        p.drawRect(QRectF(4.6, 2.8, 2.4, 2.8))
+        p.drawRect(QRectF(9.4, 6.6, 2.4, 2.8))
+        p.drawRect(QRectF(5.8, 10.4, 2.4, 2.8))
+
+    elif name == "duck":
+        # Downward volume attenuation chevron + bar
+        p.drawLine(QPointF(2.5, 5.0), QPointF(2.5, 11.0))
+        p.drawLine(QPointF(5.5, 7.2), QPointF(5.5, 11.0))
+        p.drawLine(QPointF(11.0, 3.0), QPointF(11.0, 12.2))
+        p.drawLine(QPointF(8.5, 9.6), QPointF(11.0, 12.4))
+        p.drawLine(QPointF(13.5, 9.6), QPointF(11.0, 12.4))
+
+    elif name == "voice":
+        # Minimalist headset / voice comms glyph
+        p.drawArc(QRectF(3.0, 2.6, 10.0, 10.0), 0, 180 * 16)
+        p.drawRect(QRectF(2.5, 7.6, 2.4, 4.4))
+        p.drawRect(QRectF(11.1, 7.6, 2.4, 4.4))
+        p.drawLine(QPointF(12.2, 12.0), QPointF(9.4, 13.6))

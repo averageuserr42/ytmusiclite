@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from app.models import RepeatMode, Track
-from app.mpv_engine import MpvEngine
+from app.mpv_engine import MpvEngine, build_audio_filters
 from app.storage import Storage
 from app.yt_service import ResolvedStream, YouTubeService
 
@@ -42,6 +42,7 @@ class QueueManager(QObject):
     state_changed = Signal(str)  # human-readable status: "Остановлено", "Загрузка...", "Играет", "Пауза"
     playback_error = Signal(str)  # non-blocking notification message
     modes_changed = Signal(bool, object)  # shuffle, RepeatMode
+    audio_settings_changed = Signal()  # duck, voice_pocket, loudnorm, mute
 
     # Internal thread-safe bridge signals
     _stream_ready = Signal(int, int, object)  # request_id, index, ResolvedStream
@@ -64,7 +65,16 @@ class QueueManager(QObject):
         self._shuffle: bool = False
         self._repeat_mode: RepeatMode = RepeatMode.OFF
         self._volume: int = 75
+        self._effective_volume: float = 75.0
         self._muted: bool = False
+        self._duck_active: bool = False
+        self._duck_percent: int = 25  # Relative % of base volume when ducked
+        self._duck_target: float = 75.0
+        self._duck_step_delta: float = 0.0
+        self._duck_steps_left: int = 0
+        self._voice_pocket: bool = False
+        self._voice_pocket_db: int = 5
+        self._loudnorm: bool = False
         self._is_paused: bool = False
         self._is_playing: bool = False
         self._shutting_down: bool = False
@@ -73,6 +83,11 @@ class QueueManager(QObject):
         self._consecutive_failures: int = 0
 
         self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="stream-resolver")
+
+        # Smooth 200ms volume ramp timer for Quick Duck
+        self._duck_timer = QTimer(self)
+        self._duck_timer.setInterval(20)
+        self._duck_timer.timeout.connect(self._on_duck_tick)
 
         # Debounced session autosave so queue & volume survive unexpected shutdowns
         self._autosave_timer = QTimer(self)
@@ -128,6 +143,38 @@ class QueueManager(QObject):
     def is_playing(self) -> bool:
         return self._is_playing
 
+    @property
+    def muted(self) -> bool:
+        return self._muted
+
+    @property
+    def duck_active(self) -> bool:
+        return self._duck_active
+
+    @property
+    def duck_percent(self) -> int:
+        return self._duck_percent
+
+    @property
+    def voice_pocket(self) -> bool:
+        return self._voice_pocket
+
+    @property
+    def voice_pocket_db(self) -> int:
+        return self._voice_pocket_db
+
+    @property
+    def loudnorm(self) -> bool:
+        return self._loudnorm
+
+    @property
+    def effective_volume(self) -> int:
+        if not self._duck_active:
+            return self._volume
+        if self._volume <= 0:
+            return 0
+        return max(1, int(round(self._volume * self._duck_percent / 100.0)))
+
     # ── Session Persistence ────────────────────────────────────────────────
 
     def restore_session(self) -> None:
@@ -136,12 +183,19 @@ class QueueManager(QObject):
         idx = state["current_index"]
         self._current_index = idx if 0 <= idx < len(self._items) else (-1 if not self._items else 0)
         self._volume = max(0, min(100, state["volume"]))
+        self._effective_volume = float(self._volume)
         self._shuffle = state["shuffle"]
         self._repeat_mode = state["repeat_mode"]
+        self._voice_pocket = bool(state.get("voice_pocket", False))
+        self._voice_pocket_db = max(2, min(10, int(state.get("voice_pocket_db", 5))))
+        self._loudnorm = bool(state.get("loudnorm", False))
+        self._duck_percent = max(5, min(60, int(state.get("duck_percent", 25))))
+        self._apply_audio_filters()
 
         self.queue_changed.emit()
         self.current_track_changed.emit(self.current_track, self._current_index)
         self.modes_changed.emit(self._shuffle, self._repeat_mode)
+        self.audio_settings_changed.emit()
 
     def _schedule_autosave(self) -> None:
         if not self._shutting_down:
@@ -154,11 +208,16 @@ class QueueManager(QObject):
             volume=self._volume,
             shuffle=self._shuffle,
             repeat_mode=self._repeat_mode,
+            voice_pocket=self._voice_pocket,
+            voice_pocket_db=self._voice_pocket_db,
+            loudnorm=self._loudnorm,
+            duck_percent=self._duck_percent,
         )
 
     def shutdown(self) -> None:
         self._shutting_down = True
         self._autosave_timer.stop()
+        self._duck_timer.stop()
         self._request_id += 1
         self._is_playing = False
         self.save_session()
@@ -355,8 +414,9 @@ class QueueManager(QObject):
         try:
             if not self.engine.is_running:
                 self.engine.start()
-                self.engine.set_volume(self._volume)
+                self.engine.set_volume(self.effective_volume)
                 self.engine.set_mute(self._muted)
+                self._apply_audio_filters()
             self.engine.load_url(resolved.url, resolved.http_headers)
             self._is_playing = True
             self._is_paused = False
@@ -434,13 +494,98 @@ class QueueManager(QObject):
         if clamped != self._volume:
             self._volume = clamped
             self._schedule_autosave()
+        self._duck_timer.stop()
+        target = self.effective_volume
+        self._effective_volume = float(target)
         if self.engine.is_running:
-            self.engine.set_volume(self._volume)
+            self.engine.set_volume(target)
 
     def set_mute(self, muted: bool) -> None:
         self._muted = bool(muted)
         if self.engine.is_running:
             self.engine.set_mute(self._muted)
+        self.audio_settings_changed.emit()
+
+    def toggle_mute(self) -> bool:
+        self.set_mute(not self._muted)
+        return self._muted
+
+    def toggle_duck(self) -> bool:
+        self.set_duck(not self._duck_active)
+        return self._duck_active
+
+    def set_duck(self, active: bool) -> None:
+        active = bool(active)
+        if active == self._duck_active:
+            return
+        self._duck_active = active
+        target = float(self.effective_volume)
+        self._start_volume_ramp(target, steps=10)
+        self.audio_settings_changed.emit()
+
+    def _start_volume_ramp(self, target: float, steps: int = 10) -> None:
+        if not self.engine.is_running or steps <= 1:
+            self._duck_timer.stop()
+            self._effective_volume = target
+            if self.engine.is_running:
+                self.engine.set_volume(int(round(target)))
+            return
+        self._duck_target = target
+        self._duck_steps_left = steps
+        self._duck_step_delta = (target - self._effective_volume) / steps
+        self._duck_timer.start()
+
+    def _on_duck_tick(self) -> None:
+        if self._duck_steps_left <= 1:
+            self._duck_timer.stop()
+            self._effective_volume = self._duck_target
+            if self.engine.is_running:
+                self.engine.set_volume(int(round(self._duck_target)))
+            return
+        self._duck_steps_left -= 1
+        self._effective_volume += self._duck_step_delta
+        if self.engine.is_running:
+            self.engine.set_volume(int(round(self._effective_volume)))
+
+    def set_duck_percent(self, percent: int) -> None:
+        clamped = max(5, min(60, int(percent)))
+        if clamped != self._duck_percent:
+            self._duck_percent = clamped
+            if self._duck_active:
+                self._start_volume_ramp(float(self.effective_volume), steps=6)
+            self._schedule_autosave()
+            self.audio_settings_changed.emit()
+
+    def toggle_voice_pocket(self) -> bool:
+        self.set_voice_pocket(not self._voice_pocket)
+        return self._voice_pocket
+
+    def set_voice_pocket(self, enabled: bool, cut_db: int | None = None) -> None:
+        self._voice_pocket = bool(enabled)
+        if cut_db is not None:
+            self._voice_pocket_db = max(2, min(10, int(cut_db)))
+        self._apply_audio_filters()
+        self._schedule_autosave()
+        self.audio_settings_changed.emit()
+
+    def toggle_loudnorm(self) -> bool:
+        self.set_loudnorm(not self._loudnorm)
+        return self._loudnorm
+
+    def set_loudnorm(self, enabled: bool) -> None:
+        self._loudnorm = bool(enabled)
+        self._apply_audio_filters()
+        self._schedule_autosave()
+        self.audio_settings_changed.emit()
+
+    def _apply_audio_filters(self) -> None:
+        filters = build_audio_filters(
+            voice_pocket=self._voice_pocket,
+            voice_pocket_db=self._voice_pocket_db,
+            loudnorm=self._loudnorm,
+        )
+        if hasattr(self.engine, "set_audio_filters"):
+            self.engine.set_audio_filters(filters)
 
     def toggle_shuffle(self) -> None:
         self._shuffle = not self._shuffle

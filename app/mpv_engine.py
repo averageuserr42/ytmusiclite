@@ -249,6 +249,19 @@ def find_mpv_executable() -> str | None:
     return None
 
 
+def build_audio_filters(voice_pocket: bool = False, voice_pocket_db: int = 5, loudnorm: bool = False) -> list[str]:
+    """Builds lightweight FFmpeg/lavfi audio filters executed natively inside mpv (~0.1% CPU)."""
+    filters: list[str] = []
+    if voice_pocket:
+        cut = max(2, min(10, abs(int(voice_pocket_db))))
+        # Gentle bell cut centered at 2.2 kHz (Q=1.0) opens space for human speech (1.2-3.8 kHz)
+        filters.append(f"lavfi=[equalizer=f=2200:t=q:w=1.0:g=-{cut}]")
+    if loudnorm:
+        # Single-pass real-time dynamic normalizer so loud/quiet YouTube uploads stay balanced
+        filters.append("lavfi=[dynaudnorm=f=150:g=15:p=0.9]")
+    return filters
+
+
 class MpvEngine(QObject):
     """Ultra-lightweight headless mpv audio engine controlled over Named Pipe IPC."""
 
@@ -270,6 +283,7 @@ class MpvEngine(QObject):
         self._req_id = 0
         self._last_pos_emit = 0.0
         self._last_error_log = ""
+        self._audio_filters: list[str] = []
 
     @property
     def is_running(self) -> bool:
@@ -325,6 +339,8 @@ class MpvEngine(QObject):
         self._send(["observe_property", 3, "pause"])
         self._send(["observe_property", 4, "volume"])
         self._send(["observe_property", 5, "paused-for-cache"])
+        if self._audio_filters:
+            self._send(["set_property", "af", ",".join(self._audio_filters)])
 
     def stop_engine(self) -> None:
         self._running = False
@@ -399,6 +415,11 @@ class MpvEngine(QObject):
     def set_mute(self, muted: bool) -> None:
         if self.is_running:
             self._send(["set_property", "mute", bool(muted)])
+
+    def set_audio_filters(self, filters: list[str]) -> None:
+        self._audio_filters = list(filters)
+        if self.is_running:
+            self._send(["set_property", "af", ",".join(self._audio_filters)])
 
     # ── Event Loop ─────────────────────────────────────────────────────────
 

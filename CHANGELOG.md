@@ -5,6 +5,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.1.0] - 2026-12-19
+
+### Added
+* **Gaming Audio Suite** (`app/mpv_engine.py`, `app/queue_manager.py`, `app/ui/settings_dialog.py`):
+  * **Quick Duck (Focus Mode):** Smooth 200 ms relative volume ramp (`5–50%` of current volume) for instant teammate/voice-chat clarity during matches without muting or losing track position.
+  * **Voice Pocket EQ:** Zero-CPU-bloat `mpv` `lavfi` parametric dip at `2.2 kHz` (`-3` / `-5` / `-7 dB`) that carves acoustic space for human speech without making music sound muffled.
+  * **Volume Normalization (`dynaudnorm`):** Optional dynamic loudness leveling across loud/quiet YouTube uploads.
+  * **Mute toggle & deck quick controls:** Dedicated one-click toggles for Voice Pocket EQ, Quick Duck, and Mute right on the bottom player deck and in the system tray menu.
+* **Audio & Hotkey Settings Dialog** (`app/ui/settings_dialog.py`, `app/hotkeys.py`):
+  * All 8 custom global hotkeys (`Play/Pause`, `Next`, `Previous`, `Volume Up/Down`, `Mute`, `Quick Duck`, `Voice Pocket EQ`) are now rebindable via click-to-record capture, persisted in SQLite, with automatic duplicate clearing and Win32 conflict indicators. Hardware media keys remain always active.
+* **5 Visually Distinct Themes + Native Windows Dark Titlebar** (`app/ui/styles.py`, `app/ui/theme_surface.py`):
+  * Native Win10/11 titlebar and border tinting via Win32 `DwmSetWindowAttribute` matching the active theme.
+  * **`ASCII Night`:** Eye-friendly hybrid typography (`Segoe UI` track lists + `Consolas` TUI tabs/headers/metrics), sharp `0px` hairline frames with ASCII corner brackets (`┌ ┐ └ ┘`), soft night dot-matrix backdrop, `>>` active cursor, seek ruler, and moonlit-window empty-state art.
+  * **`Retro-Future Amber` & `Retro-Future CRT`:** Industrial `Bahnschrift` (DIN 1451) + `Lucida Console` typography, brushed gunmetal chassis, slotted corner screws, cooling vent grooves, 3D beveled keycaps, recessed smoked-glass OLED display well, calibrated fader ruler, and 8-segment LED VU meter.
+  * **`Cyberpunk Pulse`:** `Bahnschrift SemiCondensed`, true 45° chamfered cut-corner HUD frames, midnight-blue → violet → magenta gradient backdrop/borders/controls, and an 8-bar neon spectrum meter with peak caps. (Legacy `flowcore_*` keys migrate automatically.)
+  * **`Minimal (Flat)`:** Zero-texture `Segoe UI` dark theme for pure Alt-Tab clarity.
+  * All themes remain **0% GPU in system tray** (~0.05 MB cached procedural tiles).
+* **Streamlined Iconized System Tray Menu** (`app/ui/main_window.py`):
+  * Focused exclusively on in-game controls (`Open`, `Play/Pause`, `Previous`, `Next`, `Quick Duck`, `Voice Pocket EQ`, `Mute`, `Quit`) with theme-tinted vector icons and live active indicators.
+
+### Changed
+* **Modular UI Refactor:** Extracted bottom playback controls into `app/ui/player_deck.py` (`PlayerDeckWidget`) and procedural surfaces/DWM framing/VU meters into `app/ui/theme_surface.py`, shrinking `MainWindow` by ~200 lines and ensuring exact horizontal centering (`+0.0 px`) of Play/Pause across all themes.
+* **Polished Disabled Icons:** `app/ui/icons.py` now generates dimmed `QIcon.Mode.Disabled` pixmaps automatically for clear visual hierarchy.
+
+### Fixed
+* **Clean Process Exit from System Tray (`main.py`, `app/ui/main_window.py`):** Previously, clicking **Quit** in the tray menu closed SQLite and the window while `setQuitOnLastWindowClosed(False)` kept the Qt event loop and `SingleInstanceGuard` socket alive, causing a subsequent launch to wake the closed window with `Cannot operate on a closed database`. `MainWindow` now emits `exited` on cleanup to release `SingleInstanceGuard` and call `app.quit()`, and blocks resurrection after cleanup.
+* Expanded offline unit test suite from 12 to **17 tests**.
+
+---
+
 ## [1.0.1] - 2026-12-19
 
 ### Performance

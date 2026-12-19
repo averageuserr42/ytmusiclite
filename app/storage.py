@@ -271,12 +271,20 @@ class Storage:
         volume: int,
         shuffle: bool,
         repeat_mode: RepeatMode,
+        voice_pocket: bool = False,
+        voice_pocket_db: int = 5,
+        loudnorm: bool = False,
+        duck_percent: int = 25,
     ) -> None:
         self.set_state("queue", [t.to_dict() for t in queue])
         self.set_state("current_index", current_index)
         self.set_state("volume", volume)
         self.set_state("shuffle", shuffle)
         self.set_state("repeat_mode", repeat_mode.value)
+        self.set_state("voice_pocket", bool(voice_pocket))
+        self.set_state("voice_pocket_db", int(voice_pocket_db))
+        self.set_state("loudnorm", bool(loudnorm))
+        self.set_state("duck_percent", int(duck_percent))
 
     def load_session(self) -> dict[str, Any]:
         raw_queue = self.get_state("queue", [])
@@ -292,4 +300,8 @@ class Storage:
             "volume": int(self.get_state("volume", 75)),
             "shuffle": bool(self.get_state("shuffle", False)),
             "repeat_mode": repeat_mode,
+            "voice_pocket": bool(self.get_state("voice_pocket", False)),
+            "voice_pocket_db": int(self.get_state("voice_pocket_db", 5)),
+            "loudnorm": bool(self.get_state("loudnorm", False)),
+            "duck_percent": int(self.get_state("duck_percent", 25)),
         }
