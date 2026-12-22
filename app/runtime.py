@@ -13,7 +13,7 @@ from pathlib import Path
 
 
 APP_NAME = "LiteYTM"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 # Win32 ProcessPowerThrottling (EcoQoS / Efficiency Mode on Windows 10 1709+ / Windows 11)
 _PROCESS_POWER_THROTTLING = 4

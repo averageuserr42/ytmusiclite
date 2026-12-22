@@ -2,6 +2,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.runtime import get_app_dir
+
+
+_BUNDLED_FONTS_LOADED = False
+
+
+def load_bundled_fonts() -> None:
+    """Loads bundled SIL OFL display fonts from assets/fonts once per process."""
+    global _BUNDLED_FONTS_LOADED
+    if _BUNDLED_FONTS_LOADED:
+        return
+    try:
+        from PySide6.QtGui import QFontDatabase
+        from PySide6.QtWidgets import QApplication
+
+        if QApplication.instance() is None:
+            return
+        app_dir = get_app_dir()
+        for fonts_dir in (app_dir / "assets" / "fonts", app_dir / "_internal" / "assets" / "fonts"):
+            if fonts_dir.is_dir():
+                for font_file in sorted(fonts_dir.glob("*.ttf")):
+                    QFontDatabase.addApplicationFont(str(font_file))
+                for font_file in sorted(fonts_dir.glob("*.otf")):
+                    QFontDatabase.addApplicationFont(str(font_file))
+                break
+        _BUNDLED_FONTS_LOADED = True
+    except Exception:
+        pass
+
 
 @dataclass(frozen=True, slots=True)
 class ThemeTokens:
@@ -17,7 +46,7 @@ class ThemeTokens:
     accent: str          # Primary accent (play button, progress fill, active track)
     accent_hover: str    # Hover primary accent
     accent_soft: str     # Subtle tinted button background
-    accent_alt: str      # Secondary accent (headings / cool glow / gradient stop)
+    accent_alt: str      # Secondary accent (headings / cool glow / brass / gradient stop)
     text: str            # Primary text
     text_soft: str       # Secondary text
     text_muted: str      # Muted / monospace metadata
@@ -27,10 +56,11 @@ class ThemeTokens:
     # Typography & distinct architectural personality (zero runtime bloat)
     ui_font: str = "Segoe UI"
     mono_font: str = "Consolas"
+    display_font: str = ""         # Optional display serif/deco font for brand, headings, tabs
     ui_font_size: int = 13
-    bg_pattern: str = "flat"       # "ascii_room" | "brushed_metal" | "cyber_gradient" | "flat"
-    frame_style: str = "flat"      # "ascii_tui" | "hardware_bezel" | "cyber_chamfer" | "flat"
-    meter_style: str = "ascii"     # "ascii" | "vu_led" | "cyber_bars"
+    bg_pattern: str = "flat"       # "ascii_room" | "brushed_metal" | "cyber_gradient" | "noir_grain" | "flat"
+    frame_style: str = "flat"      # "ascii_tui" | "hardware_bezel" | "cyber_chamfer" | "deco_brass" | "flat"
+    meter_style: str = "ascii"     # "ascii" | "vu_led" | "cyber_bars" | "deco_bars"
     tactile_keys: bool = False     # Physical 3D beveled keycap styling (Retro-Future)
     oled_well: bool = False        # Recessed dark OLED/VFD readout well on deck
     show_ruler: bool = False       # Calibrated instrumentation ruler ticks under seek slider
@@ -181,6 +211,41 @@ THEMES: dict[str, ThemeTokens] = {
         header_brand="LITE.YTM // PULSE",
         header_meta="CYBER HUD · NO-VIDEO · WASAPI",
     ),
+    "deadlocked": ThemeTokens(
+        key="deadlocked",
+        label="Deadlocked",
+        void="#13100D",          # Deep warm espresso-charcoal noir
+        surface="#1C1814",       # Elevated warm umber card surface
+        surface_inner="#16130F", # Soft recessed espresso surface
+        surface_hover="#262019", # Aged warm leather hover
+        surface_active="#251E30",# Subtle Spirit-amethyst + espresso selection
+        border="#2B241C",        # Whisper-soft translucent brass hairline (~12%)
+        border_strong="#6E5B3E", # Gentle burnished brass focus/hover edge
+        accent="#9D7BE0",        # Occult Spirit Violet (Play medallion, Search, active track)
+        accent_hover="#B495F0",
+        accent_soft="#251C36",
+        accent_alt="#E6BC65",    # Burnished Antique Brass Gold (wordmark, headings, Deco rules)
+        text="#EFE8DB",          # Aged cream parchment
+        text_soft="#CBBFA9",
+        text_muted="#8A8070",
+        danger="#D96B5C",        # Warm noir crimson
+        dot_color="#262019",
+        accent_fg="#120E1A",
+        ui_font="Segoe UI",
+        mono_font="Consolas",
+        display_font="Yeseva One",
+        ui_font_size=13,
+        bg_pattern="noir_grain",
+        frame_style="deco_brass",
+        meter_style="deco_bars",
+        tactile_keys=False,
+        oled_well=False,
+        show_ruler=False,
+        lamp_glow=False,
+        radius=8,
+        header_brand="LITE.YTM +",
+        header_meta="OCCULT NOIR · NO-VIDEO · WASAPI",
+    ),
     "minimal_flat": ThemeTokens(
         key="minimal_flat",
         label="Minimal (Flat)",
@@ -235,15 +300,18 @@ def get_theme(key: str | None) -> ThemeTokens:
 
 
 def build_stylesheet(t: ThemeTokens) -> str:
+    load_bundled_fonts()
     r = t.radius
     ui_f = f'"{t.ui_font}", "Segoe UI", Arial, sans-serif'
     mono_f = f'"{t.mono_font}", "Consolas", monospace'
+    disp_f = f'"{t.display_font}", "Rockwell", "Georgia", serif' if t.display_font else ui_f
     is_ascii = t.frame_style == "ascii_tui"
     is_cyber = t.frame_style == "cyber_chamfer"
     is_hw = t.frame_style == "hardware_bezel"
+    is_deco = t.frame_style == "deco_brass"
 
-    # ── Frame CSS: custom-painted frames (ASCII TUI / Cyber Chamfer) let ImmersiveFrame draw their own borders ──
-    if is_ascii or is_cyber:
+    # ── Frame CSS: custom-painted frames let ImmersiveFrame draw their own borders ──
+    if is_ascii or is_cyber or is_deco:
         frame_css = """
 QFrame#headerStrip, QFrame#sidePanel, QFrame#playerBar {
     background-color: transparent;
@@ -570,6 +638,88 @@ QSlider::handle:horizontal:hover {{
     background: {t.accent_hover};
 }}
 """
+    elif is_deco:
+        icon_btn_css = f"""
+QPushButton#iconButton {{
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: {r}px;
+    min-width: 32px;
+    min-height: 32px;
+    max-width: 32px;
+    max-height: 32px;
+    padding: 0px;
+}}
+QPushButton#iconButton:hover {{
+    background-color: {t.surface_hover};
+    border: 1px solid {t.border_strong};
+}}
+QPushButton#iconButton:pressed {{
+    background-color: {t.surface_inner};
+}}
+QPushButton#iconButton[active="true"] {{
+    background-color: {t.accent_soft};
+    border: 1px solid {t.accent};
+}}
+QPushButton#iconButton:disabled {{
+    background-color: transparent;
+    border-color: transparent;
+}}
+QPushButton#playButton {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t.accent_hover}, stop:1 {t.accent});
+    border: 1px solid {t.accent_hover};
+    border-radius: 20px;
+    min-width: 38px;
+    min-height: 38px;
+    max-width: 38px;
+    max-height: 38px;
+    padding: 0px;
+}}
+QPushButton#playButton:hover {{
+    background: {t.accent_hover};
+    border-color: {t.text};
+}}
+QPushButton#playButton:pressed {{
+    background: {t.accent};
+    border-color: {t.accent};
+}}
+QPushButton#accentButton {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 {t.accent_hover}, stop:1 {t.accent});
+    border: 1px solid {t.accent_hover};
+    border-radius: {r}px;
+    padding: 6px 14px;
+    color: {t.accent_fg};
+    font-size: 12px;
+    font-weight: 700;
+}}
+QPushButton#accentButton:hover {{
+    background: {t.accent_hover};
+    border-color: {t.text};
+    color: {t.accent_fg};
+}}
+"""
+        slider_css = f"""
+QSlider::groove:horizontal {{
+    height: 4px;
+    background: {t.border};
+    border-radius: 2px;
+}}
+QSlider::sub-page:horizontal {{
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 {t.accent}, stop:1 {t.accent_alt});
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    background: {t.accent_alt};
+    border: 1px solid {t.void};
+    width: 12px;
+    height: 12px;
+    margin: -4px 0;
+    border-radius: 6px;
+}}
+QSlider::handle:horizontal:hover {{
+    background: {t.text};
+}}
+"""
     else:
         icon_btn_css = f"""
 QPushButton#iconButton {{
@@ -650,9 +800,15 @@ QSlider::handle:horizontal:hover {{
 
     border_style = "solid"
     tab_top_border = (
-        f"2px solid {t.grad_mid}" if is_cyber and t.grad_mid else f"2px solid {t.accent}"
+        f"2px solid {t.grad_mid}"
+        if (is_cyber and t.grad_mid)
+        else (f"2px solid {t.accent_alt}" if is_deco else f"2px solid {t.accent}")
     )
-    tab_font_css = f"font-family: {mono_f};" if is_ascii else ""
+    tab_font_css = f"font-family: {mono_f};" if is_ascii else (f"font-family: {disp_f};" if is_deco else "")
+    brand_font_css = disp_f if is_deco else mono_f
+    brand_color = t.accent_alt if is_deco else t.accent
+    brand_size = "15px" if is_deco else "12px"
+    track_title_font = f"font-family: {disp_f};" if is_deco else ""
 
     return f"""
 QMainWindow {{
@@ -731,10 +887,10 @@ QPushButton#hotkeyButton[conflict="true"] {{
 {oled_css}
 
 QLabel#brandTitle {{
-    font-family: {mono_f};
-    font-size: 12px;
+    font-family: {brand_font_css};
+    font-size: {brand_size};
     font-weight: 700;
-    color: {t.accent};
+    color: {brand_color};
     letter-spacing: 1.4px;
 }}
 
@@ -889,7 +1045,7 @@ QTabBar::tab:selected {{
     background-color: {t.surface};
     border-color: {t.border_strong if is_cyber else t.border};
     border-top: {tab_top_border};
-    color: {t.accent if is_cyber else t.text};
+    color: {t.accent_alt if is_deco else (t.accent if is_cyber else t.text)};
     font-weight: 600;
 }}
 
@@ -900,8 +1056,8 @@ QTabBar::tab:hover:!selected {{
 
 QListWidget, QTreeWidget {{
     background-color: {t.surface_inner};
-    border: 1px {border_style} {t.border};
-    border-radius: {r}px;
+    border: {"none" if is_deco else f"1px {border_style} {t.border}"};
+    border-radius: {max(4, r - 2) if is_deco else r}px;
     outline: none;
     padding: 4px;
 }}
@@ -946,14 +1102,15 @@ QHeaderView::section {{
 }}
 
 QLabel#sectionTitle {{
-    {f"font-family: {mono_f};" if is_ascii else ""}
-    font-size: 12px;
+    {f"font-family: {mono_f};" if is_ascii else (f"font-family: {disp_f};" if is_deco else "")}
+    font-size: {"13px" if is_deco else "12px"};
     font-weight: 700;
-    color: {t.accent_alt if is_cyber else (t.accent_alt if is_ascii else t.text_soft)};
+    color: {t.accent_alt if (is_cyber or is_ascii or is_deco) else t.text_soft};
     letter-spacing: {"1.0px" if (is_cyber or is_hw) else "0.5px"};
 }}
 
 QLabel#trackTitle {{
+    {track_title_font}
     font-size: 14px;
     font-weight: 600;
     color: {t.text};

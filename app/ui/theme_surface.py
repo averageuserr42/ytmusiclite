@@ -150,6 +150,27 @@ class ThemeSurfaceCanvas(QWidget):
             self._tile = tile
             return
 
+        if pat == "noir_grain":
+            # Subtle deterministic vintage noir film-grain tile (deadlockplus.app style, zero flicker)
+            tile = QPixmap(64, 64)
+            tile.fill(Qt.GlobalColor.transparent)
+            p = QPainter(tile)
+            warm = QColor(t.accent_alt)
+            warm.setAlpha(13)
+            dark = QColor("#000000")
+            dark.setAlpha(20)
+            seed = 1337
+            for _ in range(340):
+                seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+                gx = (seed >> 16) % 64
+                seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+                gy = (seed >> 16) % 64
+                p.setPen(warm if (seed & 1) else dark)
+                p.drawPoint(gx, gy)
+            p.end()
+            self._tile = tile
+            return
+
         self._tile = None
 
     def paintEvent(self, event: QPaintEvent) -> None:
@@ -196,6 +217,18 @@ class ThemeSurfaceCanvas(QWidget):
             if self._tile is not None:
                 p.drawTiledPixmap(event.rect(), self._tile, event.rect().topLeft())
 
+        elif t.bg_pattern == "noir_grain":
+            # Warm espresso-noir canvas + gentle top-center brass radial wash + soft vintage film grain
+            p.fillRect(event.rect(), QColor(t.void))
+            top_glow = QRadialGradient(QPointF(w * 0.5, -h * 0.08), max(w, h) * 0.62)
+            g0 = QColor(t.accent_alt)
+            g0.setAlpha(20)
+            top_glow.setColorAt(0.0, g0)
+            top_glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.fillRect(event.rect(), top_glow)
+            if self._tile is not None:
+                p.drawTiledPixmap(event.rect(), self._tile, event.rect().topLeft())
+
         elif self._tile is not None:
             p.drawTiledPixmap(event.rect(), self._tile, event.rect().topLeft())
         else:
@@ -227,7 +260,7 @@ class ImmersiveFrame(QFrame):
     def paintEvent(self, event: QPaintEvent) -> None:
         t = self._theme
         style = t.frame_style
-        if style not in ("ascii_tui", "cyber_chamfer"):
+        if style not in ("ascii_tui", "cyber_chamfer", "deco_brass"):
             super().paintEvent(event)
 
         if style == "flat":
@@ -244,6 +277,8 @@ class ImmersiveFrame(QFrame):
             self._paint_cyber_chamfer(p, t, x1, y1, x2, y2, w, h)
         elif style == "hardware_bezel":
             self._paint_hardware_bezel(p, t, x1, y1, x2, y2, w, h)
+        elif style == "deco_brass":
+            self._paint_deco_brass(p, t, x1, y1, x2, y2, w, h)
 
         p.end()
 
@@ -394,6 +429,68 @@ class ImmersiveFrame(QFrame):
                     p.setPen(slot_hi)
                     p.drawLine(sx, sy + 1, sx + 5, sy + 1)
 
+    def _paint_deco_brass(
+        self, p: QPainter, t: ThemeTokens, x1: int, y1: int, x2: int, y2: int, w: int, h: int
+    ) -> None:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rad = float(t.radius)
+        card_rect = QRectF(x1 + 0.5, y1 + 0.5, max(0.0, w - 1.0), max(0.0, h - 1.0))
+
+        # Airy warm espresso-umber tonal elevation with whisper-soft brass edge (zero harsh cage lines)
+        surf = QLinearGradient(x1, y1, x1, y2)
+        surf.setColorAt(0.0, QColor("#201B16"))
+        surf.setColorAt(1.0, QColor(t.surface))
+        edge = QColor(t.border)
+        edge.setAlpha(185)
+        p.setPen(QPen(edge, 1.0))
+        p.setBrush(surf)
+        p.drawRoundedRect(card_rect, rad, rad)
+
+        brass = QColor(t.accent_alt)
+        jade = QColor(t.accent)
+
+        if self._role == "deck":
+            # Soft breathing hairline shimmer along top edge (no sharp corner brackets)
+            top_grad = QLinearGradient(x1 + 16, y1, x2 - 16, y1)
+            j_soft = QColor(jade)
+            j_soft.setAlpha(95)
+            b_soft = QColor(brass)
+            b_soft.setAlpha(125)
+            top_grad.setColorAt(0.0, QColor(0, 0, 0, 0))
+            top_grad.setColorAt(0.25, j_soft)
+            top_grad.setColorAt(0.5, b_soft)
+            top_grad.setColorAt(0.75, j_soft)
+            top_grad.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(QPen(top_grad, 1.2))
+            p.drawLine(QPointF(x1 + 12, y1 + 0.8), QPointF(x2 - 12, y1 + 0.8))
+
+        elif self._role == "header":
+            # Miniature Art Deco 8-point occult compass emblem on the left (echoes deadlockplus.app)
+            cx = x1 + 20.0
+            cy = y1 + h / 2.0
+            rim = QColor(brass)
+            rim.setAlpha(190)
+            p.setPen(QPen(rim, 1.0))
+            p.setBrush(QColor(t.void))
+            p.drawEllipse(QPointF(cx, cy), 8.0, 8.0)
+            star = QPolygonF(
+                [
+                    QPointF(cx, cy - 6.0),
+                    QPointF(cx + 1.6, cy - 1.6),
+                    QPointF(cx + 6.0, cy),
+                    QPointF(cx + 1.6, cy + 1.6),
+                    QPointF(cx, cy + 6.0),
+                    QPointF(cx - 1.6, cy + 1.6),
+                    QPointF(cx - 6.0, cy),
+                    QPointF(cx - 1.6, cy - 1.6),
+                ]
+            )
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(brass)
+            p.drawPolygon(star)
+            p.setBrush(jade)
+            p.drawEllipse(QPointF(cx, cy), 1.8, 1.8)
+
 
 # ── Instrumentation Seek Slider with Calibrated Ruler Ticks ───────────────
 
@@ -533,6 +630,31 @@ class AudioMeterWidget(QWidget):
                     idle = QColor(t.border_strong)
                     idle.setAlpha(110)
                     p.fillRect(QRect(bx, base_y - 2, bar_w, 2), idle)
+
+        elif t.meter_style == "deco_bars":
+            # Open, borderless floating rounded jade -> brass Deco audio bars (airy, zero box outline)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            heights = _CYBER_BAR_FRAMES[self._step][:7] if self._playing else (2, 2, 2, 2, 2, 2, 2)
+            bar_w = 4
+            gap = 3
+            total_w = 7 * bar_w + 6 * gap
+            x0 = (self.width() - total_w) // 2
+            mid_y = self.height() / 2.0
+            grad = QLinearGradient(x0, 0, x0 + total_w, 0)
+            grad.setColorAt(0.0, QColor(t.accent))
+            grad.setColorAt(1.0, QColor(t.accent_alt))
+            p.setPen(Qt.PenStyle.NoPen)
+            for i, bh in enumerate(heights):
+                bx = x0 + i * (bar_w + gap)
+                hh = max(2.0, min(12.0, float(bh)))
+                if self._playing:
+                    p.setBrush(grad)
+                    p.drawRoundedRect(QRectF(bx, mid_y - hh / 2.0, bar_w, hh), 1.5, 1.5)
+                else:
+                    idle = QColor(t.border_strong)
+                    idle.setAlpha(80)
+                    p.setBrush(idle)
+                    p.drawRoundedRect(QRectF(bx, mid_y - 1.0, bar_w, 2.0), 1.0, 1.0)
 
         else:
             p.setFont(self._mono_font)

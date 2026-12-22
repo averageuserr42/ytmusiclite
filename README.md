@@ -32,11 +32,12 @@ No Electron. No Chromium. No video decoding. Just clean audio via headless `mpv`
 * **System Tray Gaming Mode (EcoQoS + 0% GPU):** Closing or minimizing hides the window completely, trims unused Windows working-set memory, puts the UI process into **Windows EcoQoS Efficiency Mode** (while keeping `mpv.exe` at Normal priority), and pauses all UI painting (`0% GPU`). Right-clicking the tray icon opens a streamlined, iconized in-game control menu.
 * **Customizable Global Hotkeys:** Control playback, Quick Duck, Voice Pocket EQ, and Mute from inside full-screen games without Alt-Tab (native Win32 `RegisterHotKey`, zero polling overhead) — all rebindable in **Settings**.
 * **1-Click `yt-dlp` Engine Update:** Update `yt-dlp.exe` directly from GitHub Releases (SHA-256 verified) right from the header whenever YouTube changes its backend.
-* **5 Visually Distinct Themes + Native Dark Titlebar:** `ASCII Night` (default), `Retro-Future Amber`, `Retro-Future CRT`, `Cyberpunk Pulse`, and `Minimal (Flat)` — each with tailored typography, custom framing/meters, custom 1.5px HiDPI vector icons, and automatic Windows 10/11 DWM titlebar tinting (all **0% GPU in tray**).
+* **6 Visually Distinct Themes + Native Dark Titlebar:** `ASCII Night` (default), `Deadlocked` (Occult Noir with Spirit Violet + Antique Brass & bundled SIL OFL `Yeseva One` display typography), `Retro-Future Amber`, `Retro-Future CRT`, `Cyberpunk Pulse`, and `Minimal (Flat)` — each with tailored typography, custom framing/meters, custom 1.5px HiDPI vector icons, and automatic Windows 10/11 DWM titlebar tinting (all **0% GPU in tray**).
 
 <details>
-<summary>More theme previews (Retro-Future Amber, Retro-Future CRT, Cyberpunk Pulse & Minimal Flat)</summary>
+<summary>More theme previews (Deadlocked, Retro-Future Amber, Retro-Future CRT, Cyberpunk Pulse & Minimal Flat)</summary>
 
+![Deadlocked](assets/screenshots/deadlocked.png)
 ![Retro-Future Amber](assets/screenshots/retro-amber.png)
 ![Retro-Future CRT](assets/screenshots/retro-crt.png)
 ![Cyberpunk Pulse](assets/screenshots/cyberpunk-pulse.png)
@@ -96,9 +97,9 @@ python -m venv .venv
 ### Build Standalone Windows Bundle Locally
 ```powershell
 .\.venv\Scripts\pip.exe install pyinstaller
-.\.venv\Scripts\python.exe build\build_release.py --version 1.2.0
+.\.venv\Scripts\python.exe build\build_release.py --version 1.2.1
 ```
-Outputs `dist/LiteYTM/LiteYTM.exe`, `dist/LiteYTM-v1.2.0-win64.zip`, and `dist/SHA256SUMS.txt`.
+Outputs `dist/LiteYTM/LiteYTM.exe`, `dist/LiteYTM-v1.2.1-win64.zip`, and `dist/SHA256SUMS.txt`.
 
 ---
 

@@ -95,6 +95,13 @@ _EMPTY_ASCII_ART: dict[str, str] = {
         "│  OUTPUT : WASAPI      │\n"
         "└───────────────────────┘"
     ),
+    "noir_grain": (
+        "╔═════════════════════╗\n"
+        "║       ·  │  ·       ║\n"
+        "║    ── ───┼─── ──    ║\n"
+        "║       ·  │  ·       ║\n"
+        "╚═══ OCCULT  AUDIO ═══╝"
+    ),
 }
 
 
@@ -106,12 +113,18 @@ def create_app_icon(theme: ThemeTokens) -> QIcon:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
     painter.setBrush(QColor(theme.void))
-    painter.setPen(QColor(theme.accent))
-    painter.drawRoundedRect(3, 3, 58, 58, 8, 8)
-
-    painter.setPen(QColor(theme.accent_alt))
-    painter.drawLine(10, 12, 18, 12)
-    painter.drawLine(46, 52, 54, 52)
+    painter.setPen(QColor(theme.accent_alt if theme.frame_style == "deco_brass" else theme.accent))
+    if theme.frame_style == "deco_brass":
+        # Circular Art Deco medallion icon for Deadlocked
+        painter.drawEllipse(3, 3, 58, 58)
+        painter.setPen(QColor(theme.border_strong))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(8, 8, 48, 48)
+    else:
+        painter.drawRoundedRect(3, 3, 58, 58, 8, 8)
+        painter.setPen(QColor(theme.accent_alt))
+        painter.drawLine(10, 12, 18, 12)
+        painter.drawLine(46, 52, 54, 52)
 
     painter.setBrush(QColor(theme.accent))
     painter.setPen(Qt.PenStyle.NoPen)
@@ -217,9 +230,10 @@ class MainWindow(QMainWindow):
         # 1) Minimalist Header Strip
         self._header_strip = ImmersiveFrame(self._theme, role="header")
         self._header_strip.setObjectName("headerStrip")
-        hs_layout = QHBoxLayout(self._header_strip)
-        hs_layout.setContentsMargins(16, 6, 12, 6)
-        hs_layout.setSpacing(10)
+        self._hs_layout = QHBoxLayout(self._header_strip)
+        self._hs_layout.setContentsMargins(16, 6, 12, 6)
+        self._hs_layout.setSpacing(10)
+        hs_layout = self._hs_layout
 
         self._brand_lbl = QLabel(self._theme.header_brand)
         self._brand_lbl.setObjectName("brandTitle")
@@ -567,10 +581,11 @@ class MainWindow(QMainWindow):
         accent = t.accent
         danger = t.danger
 
-        # Search & primary actions
-        self.search_btn.setIcon(glyph_icon("search", accent, 14))
-        self.s_play_btn.setIcon(glyph_icon("play", accent, 13))
-        self.pl_play_all_btn.setIcon(glyph_icon("play", accent, 13))
+        # Search & primary actions (use dark accent_fg when button has solid jade fill in Deadlocked)
+        primary_icon_col = t.accent_fg if t.frame_style == "deco_brass" else accent
+        self.search_btn.setIcon(glyph_icon("search", primary_icon_col, 14))
+        self.s_play_btn.setIcon(glyph_icon("play", primary_icon_col, 13))
+        self.pl_play_all_btn.setIcon(glyph_icon("play", primary_icon_col, 13))
 
         # Sidebar
         self.new_pl_btn.setIcon(glyph_icon("plus", soft, 15))
@@ -1397,6 +1412,7 @@ class MainWindow(QMainWindow):
             app.setStyleSheet(build_stylesheet(self._theme))
         self._root_canvas.set_theme(self._theme)
         self._header_strip.set_theme(self._theme)
+        self._hs_layout.setContentsMargins(36 if self._theme.frame_style == "deco_brass" else 16, 6, 12, 6)
         self._left_panel.set_theme(self._theme)
         self._brand_lbl.setText(self._theme.header_brand)
         self._meta_lbl.setText(self._theme.header_meta)

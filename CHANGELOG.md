@@ -5,6 +5,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.1] - 2026-12-22
+
+### Added
+* **`Deadlocked` Occult Noir Theme** (`app/ui/styles.py`, `app/ui/theme_surface.py`, `app/ui/main_window.py`, `assets/fonts/`):
+  * Warm espresso-charcoal noir surfaces with subtle vintage film grain, airy borderless inner lists, soft `8px` cards, whisper-soft antique brass hairlines, and a miniature Art Deco 8-point compass emblem in the header.
+  * **Spirit Violet (`#9D7BE0`) + Antique Brass (`#E6BC65`)** dual-tone accents, circular `40×40` Play/Pause medallion (and circular tray/window icon), Spirit-to-Brass seek bar with circular brass bead handle, and floating borderless Deco audio bars.
+  * Bundled open-source **`Yeseva One`** display font (SIL OFL 1.1, Latin + Cyrillic, ~105 KB) for brand, headings, tabs, and Now Playing titles while keeping track lists in smooth `Segoe UI` for zero eye strain. Automatically bundled by `build/build_release.py`.
+
+---
+
 ## [1.2.0] - 2026-12-22
 
 ### Added

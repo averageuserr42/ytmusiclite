@@ -168,6 +168,11 @@ def build_release(
         shutil.copy2(ytdlp_path, bin_dir / "yt-dlp.exe")
         print(f"Bundled yt-dlp.exe from {ytdlp_path}")
 
+    fonts_src = ROOT / "assets" / "fonts"
+    if fonts_src.is_dir():
+        shutil.copytree(fonts_src, app_out / "assets" / "fonts", dirs_exist_ok=True)
+        print(f"Bundled fonts from {fonts_src}")
+
     for doc_name in ("README.md", "LICENSE"):
         src = ROOT / doc_name
         if src.is_file():

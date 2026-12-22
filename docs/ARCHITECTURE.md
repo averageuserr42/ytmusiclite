@@ -8,7 +8,7 @@ This document explains how **Lite YTM** is structured, why specific technical ch
 
 Lite YTM was built for one primary scenario: **playing YouTube / YouTube Music audio in the background while gaming on Windows** without sacrificing RAM, CPU, or GPU frame pacing.
 
-| Metric | Target | Measured (v1.2.0) |
+| Metric | Target | Measured (v1.2.1) |
 | :--- | :--- | :--- |
 | Warm startup to visible window (`LiteYTM.exe`) | < 1.5 s | **~0.98 s** (`984 ms`) |
 | Total RAM in system tray (UI + `mpv`) | < 90 MB | **~72 MB** (`31 MB` UI + `40.5 MB` `mpv`) |
@@ -70,8 +70,8 @@ flowchart TD
 | `app/storage.py` | SQLite persistence for playlists, track order, `unavailable` flags, session & audio filter state, hotkeys, theme selection, and window geometry; includes automatic schema migration. |
 | `app/models.py` | Lightweight `@dataclass(slots=True)` models (`Track`, `Playlist`, `RepeatMode`) and time formatting. |
 | `app/ui/icons.py` | Zero-asset HiDPI `QPainter` vector icon generator (16×16 logical grid, uniform 1.5px stroke, cached with automatic disabled-state dimming). |
-| `app/ui/styles.py` | Token-driven dark stylesheet generator (`ThemeTokens` → QSS) powering all 5 distinct themes (`ASCII Night`, `Retro-Future Amber`, `Retro-Future CRT`, `Cyberpunk Pulse`, `Minimal Flat`). |
-| `app/ui/theme_surface.py` | Native Win32 DWM titlebar tinting (`DwmSetWindowAttribute`), `ThemeSurfaceCanvas`, `ImmersiveFrame` (ASCII brackets, machined hardware bezels, 45° chamfered Cyberpunk HUD), `RulerSeekSlider`, and tri-mode `AudioMeterWidget`. |
+| `app/ui/styles.py` | Token-driven dark stylesheet generator (`ThemeTokens` → QSS) + SIL OFL display font loader (`assets/fonts/`) powering all 6 distinct themes (`ASCII Night`, `Deadlocked`, `Retro-Future Amber`, `Retro-Future CRT`, `Cyberpunk Pulse`, `Minimal Flat`). |
+| `app/ui/theme_surface.py` | Native Win32 DWM titlebar tinting (`DwmSetWindowAttribute`), `ThemeSurfaceCanvas` (dot-matrix, brushed metal, cyber gradient, noir film grain), `ImmersiveFrame`, `RulerSeekSlider`, and quad-mode `AudioMeterWidget`. |
 | `app/ui/player_deck.py` | Self-contained `PlayerDeckWidget` housing the seek ruler, optional recessed OLED readout well, mathematically centered transport controls, audio meter, gaming audio toggles, volume, and tray button. |
 | `app/ui/settings_dialog.py` | Compact modal for Gaming Audio settings (`Voice Pocket EQ`, `Loudnorm`, `Quick Duck %`) and click-to-record global hotkey bindings with duplicate clearing and conflict status. |
 | `app/ui/queue_widget.py` | `TrackRowDelegate` (zero-child-widget custom row painting with per-theme fonts), `ReorderableListWidget`, `ElidedLabel`, `SeekSlider`. |
@@ -140,7 +140,7 @@ Stored at `%APPDATA%\LiteYTM\player.db` (or `<app_dir>\data\player.db` when `por
 
 ## 6. Testing & Release Workflow
 
-* **Unit tests** (`tests/`): 19 fast offline tests covering SQLite CRUD/migrations/Favorites/unavailable cleanup, `QueueManager` invariants/auto-skip/audio filters, `SingleInstanceGuard` + clean tray exit, Windows EcoQoS toggling, hotkey parsing/deduplication, all 5 themes & `PlayerDeckWidget` lifecycle, layout persistence, and updater SHA-256 verification.
+* **Unit tests** (`tests/`): 19 fast offline tests covering SQLite CRUD/migrations/Favorites/unavailable cleanup, `QueueManager` invariants/auto-skip/audio filters, `SingleInstanceGuard` + clean tray exit, Windows EcoQoS toggling, hotkey parsing/deduplication, all 6 themes & `PlayerDeckWidget` lifecycle, layout persistence, and updater SHA-256 verification.
   ```powershell
   .\.venv\Scripts\python.exe -m unittest discover -s tests -v
   ```
