@@ -251,3 +251,18 @@ def _draw_glyph(p: QPainter, name: str, c: QColor, filled: bool) -> None:
         p.drawRect(QRectF(2.5, 7.6, 2.4, 4.4))
         p.drawRect(QRectF(11.1, 7.6, 2.4, 4.4))
         p.drawLine(QPointF(12.2, 12.0), QPointF(9.4, 13.6))
+
+    elif name in ("heart", "heart_filled"):
+        path = QPainterPath()
+        path.moveTo(8.0, 13.4)
+        path.cubicTo(4.0, 10.4, 2.2, 8.2, 2.2, 5.7)
+        path.cubicTo(2.2, 3.8, 3.6, 2.6, 5.3, 2.6)
+        path.cubicTo(6.5, 2.6, 7.5, 3.3, 8.0, 4.3)
+        path.cubicTo(8.5, 3.3, 9.5, 2.6, 10.7, 2.6)
+        path.cubicTo(12.4, 2.6, 13.8, 3.8, 13.8, 5.7)
+        path.cubicTo(13.8, 8.2, 12.0, 10.4, 8.0, 13.4)
+        path.closeSubpath()
+        if name == "heart_filled":
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(c)
+        p.drawPath(path)

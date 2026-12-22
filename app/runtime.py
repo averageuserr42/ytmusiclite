@@ -1,16 +1,97 @@
 from __future__ import annotations
 
+import ctypes
+import gc
 import logging
 import os
 import shutil
 import sys
 import traceback
+from ctypes import wintypes
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 
 APP_NAME = "LiteYTM"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
+
+# Win32 ProcessPowerThrottling (EcoQoS / Efficiency Mode on Windows 10 1709+ / Windows 11)
+_PROCESS_POWER_THROTTLING = 4
+_PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1
+_PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
+_NORMAL_PRIORITY_CLASS = 0x00000020
+_IDLE_PRIORITY_CLASS = 0x00000040
+
+
+class _PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+    _fields_ = [
+        ("Version", wintypes.DWORD),
+        ("ControlMask", wintypes.DWORD),
+        ("StateMask", wintypes.DWORD),
+    ]
+
+
+def set_process_eco_mode(enabled: bool, handle: int | None = None) -> bool:
+    """
+    Toggles Windows EcoQoS (Efficiency Mode) + Idle/Normal priority for a process.
+    Used when Lite YTM hides to the system tray so the Python UI yields CPU cores
+    to full-screen games while mpv.exe stays strictly at Normal priority.
+    Returns True if applied cleanly on Windows, False otherwise.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        proc = ctypes.c_void_p(handle) if handle else k32.GetCurrentProcess()
+
+        # Priority class: Idle in tray (triggers Win11 Efficiency leaf with EcoQoS), Normal when active
+        k32.SetPriorityClass.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        k32.SetPriorityClass.restype = wintypes.BOOL
+        prio = _IDLE_PRIORITY_CLASS if enabled else _NORMAL_PRIORITY_CLASS
+        prio_ok = bool(k32.SetPriorityClass(proc, prio))
+
+        # Power throttling (EcoQoS): execution speed throttling ON in tray, OFF when active
+        k32.SetProcessInformation.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        k32.SetProcessInformation.restype = wintypes.BOOL
+        state = _PROCESS_POWER_THROTTLING_STATE(
+            Version=_PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask=_PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            StateMask=_PROCESS_POWER_THROTTLING_EXECUTION_SPEED if enabled else 0,
+        )
+        qos_ok = bool(
+            k32.SetProcessInformation(
+                proc,
+                _PROCESS_POWER_THROTTLING,
+                ctypes.byref(state),
+                ctypes.sizeof(state),
+            )
+        )
+        return prio_ok and qos_ok
+    except Exception:
+        return False
+
+
+def trim_process_working_set() -> bool:
+    """Releases unused Python/Qt pages back to Windows when hidden in tray during gaming."""
+    if sys.platform != "win32":
+        return False
+    try:
+        gc.collect()
+        k32 = ctypes.WinDLL("kernel32")
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
+        k32.SetProcessWorkingSetSize.restype = wintypes.BOOL
+        return bool(
+            k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        )
+    except Exception:
+        return False
 
 
 def get_app_dir() -> Path:

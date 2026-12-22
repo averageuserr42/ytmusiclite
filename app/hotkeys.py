@@ -33,6 +33,7 @@ HOTKEY_ACTIONS: tuple[tuple[str, str], ...] = (
     ("mute", "Mute / Unmute"),
     ("duck", "Quick Duck (focus mode)"),
     ("voice_pocket", "Toggle Voice Pocket EQ"),
+    ("favorite", "Favorite current track"),
 )
 
 DEFAULT_HOTKEYS: dict[str, str] = {
@@ -44,6 +45,7 @@ DEFAULT_HOTKEYS: dict[str, str] = {
     "mute": "Ctrl+Alt+M",
     "duck": "Ctrl+Alt+D",
     "voice_pocket": "",
+    "favorite": "Ctrl+Alt+L",
 }
 
 
@@ -272,6 +274,7 @@ class GlobalHotkeyManager(QObject):
     mute_pressed = Signal()
     duck_pressed = Signal()
     voice_pocket_pressed = Signal()
+    favorite_pressed = Signal()
 
     # Dedicated hardware media keys always registered automatically
     _MEDIA_KEYS: tuple[tuple[int, int, str], ...] = (
@@ -374,6 +377,8 @@ class GlobalHotkeyManager(QObject):
             self.duck_pressed.emit()
         elif action == "voice_pocket":
             self.voice_pocket_pressed.emit()
+        elif action == "favorite":
+            self.favorite_pressed.emit()
         return True
 
     def unregister_all(self) -> None:

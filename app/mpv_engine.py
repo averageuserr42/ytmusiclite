@@ -14,7 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal
 
-from app.runtime import get_app_dir
+from app.runtime import get_app_dir, set_process_eco_mode
 
 
 # ── Windows Overlapped Named Pipe Client (Zero external deps, deadlock-free) ──
@@ -316,7 +316,8 @@ class MpvEngine(QObject):
             f"--input-ipc-server={self._pipe_name}",
         ]
 
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        # Always run mpv.exe at Normal priority (never inherit EcoQoS/Idle from tray-throttled UI)
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | 0x00000020
         self._process = subprocess.Popen(
             args,
             stdin=subprocess.DEVNULL,
@@ -324,6 +325,9 @@ class MpvEngine(QObject):
             stderr=subprocess.DEVNULL,
             creationflags=creation_flags,
         )
+        proc_handle = getattr(self._process, "_handle", None)
+        if proc_handle:
+            set_process_eco_mode(False, handle=int(proc_handle))
 
         self._pipe = WinNamedPipe(self._pipe_name)
         self._pipe.connect(timeout=8.0)

@@ -110,6 +110,38 @@ class TestStorage(unittest.TestCase):
         self.assertEqual(sess["repeat_mode"], RepeatMode.ONE)
         self.assertTrue(sess["queue"][1].unavailable)
 
+    def test_favorites_pinning_deduplication_and_protection(self) -> None:
+        user_pl = self.storage.create_playlist("Deadlock")
+        fav = self.storage.ensure_favorites_playlist()
+        self.assertTrue(fav.is_system)
+
+        # Favorites is always pinned first in list_playlists()
+        listed = self.storage.list_playlists()
+        self.assertEqual([p.id for p in listed], [fav.id, user_pl.id])
+
+        # System playlist cannot be renamed or deleted
+        with self.assertRaises(ValueError):
+            self.storage.rename_playlist(fav.id, "Other")
+        with self.assertRaises(ValueError):
+            self.storage.delete_playlist(fav.id)
+
+        # Toggle adds to top of Favorites, deduplicates, and removes cleanly
+        t1 = Track("fav11111111", "Track One", "Art 1", 180)
+        t2 = Track("fav22222222", "Track Two", "Art 2", 200)
+        self.assertTrue(self.storage.toggle_favorite(t1))
+        self.assertTrue(self.storage.toggle_favorite(t2))
+        self.assertEqual([t.video_id for t in self.storage.get_playlist_tracks(fav.id)], ["fav22222222", "fav11111111"])
+        self.assertEqual(self.storage.get_favorite_video_ids(), {"fav11111111", "fav22222222"})
+
+        # Direct add_tracks_to_playlist also deduplicates Favorites
+        self.storage.add_tracks_to_playlist(fav.id, [t1, t2])
+        self.assertEqual(len(self.storage.get_playlist_tracks(fav.id)), 2)
+
+        # Second toggle removes t1 cleanly
+        self.assertFalse(self.storage.toggle_favorite(t1))
+        self.assertFalse(self.storage.is_favorite("fav11111111"))
+        self.assertTrue(self.storage.is_favorite("fav22222222"))
+
 
 if __name__ == "__main__":
     unittest.main()

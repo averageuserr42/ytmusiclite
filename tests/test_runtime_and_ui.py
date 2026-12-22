@@ -217,6 +217,50 @@ class TestRuntimeAndUI(unittest.TestCase):
                 guard2.release()
                 guard1.release()
 
+    def test_favorites_ui_and_eco_qos_toggle(self) -> None:
+        import sys
+
+        from app.runtime import set_process_eco_mode
+
+        if sys.platform == "win32":
+            self.assertTrue(set_process_eco_mode(True))
+            self.assertTrue(set_process_eco_mode(False))
+
+        with tempfile.TemporaryDirectory() as td:
+            win = MainWindow(data_dir=Path(td), enable_hotkeys=False)
+            try:
+                # Favorites exists and is pinned first; selecting it keeps Rename/Delete disabled
+                fav = win._playlists[0]
+                self.assertTrue(fav.is_system)
+                self.assertEqual(fav.name, "Favorites")
+                win._load_playlist_view(fav.id)
+                self.assertFalse(win.rename_pl_btn.isEnabled())
+                self.assertFalse(win.delete_pl_btn.isEnabled())
+
+                # No track loaded -> heart disabled
+                self.assertFalse(win.favorite_btn.isEnabled())
+
+                # Load a track in queue -> heart enables and toggles cleanly
+                track = Track("fav99999999", "Tenebre Rosso Sangue", "KEYGEN CHURCH", 268)
+                win.queue._items = [track]
+                win.queue._current_index = 0
+                win._on_current_track_changed(track, 0)
+                self.assertTrue(win.favorite_btn.isEnabled())
+                self.assertFalse(bool(win.favorite_btn.property("active")))
+
+                win._toggle_current_favorite()
+                self.assertTrue(bool(win.favorite_btn.property("active")))
+                self.assertTrue(win._act_tray_fav.isChecked())
+                self.assertIn("fav99999999", win.storage.get_favorite_video_ids())
+
+                win._toggle_current_favorite()
+                self.assertFalse(bool(win.favorite_btn.property("active")))
+                self.assertFalse(win._act_tray_fav.isChecked())
+                self.assertNotIn("fav99999999", win.storage.get_favorite_video_ids())
+            finally:
+                win._quit_completely()
+                _pump(0.1)
+
 
 if __name__ == "__main__":
     unittest.main()

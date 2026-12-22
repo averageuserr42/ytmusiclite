@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import base64
-import ctypes
-import gc
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -48,6 +46,7 @@ from app.hotkeys import DEFAULT_HOTKEYS, GlobalHotkeyManager
 from app.models import Playlist, RepeatMode, Track
 from app.mpv_engine import MpvEngine
 from app.queue_manager import QueueManager
+from app.runtime import set_process_eco_mode, trim_process_working_set
 from app.storage import Storage
 from app.updater import update_ytdlp_binary
 from app.ui.icons import icon as glyph_icon
@@ -171,6 +170,7 @@ class MainWindow(QMainWindow):
         # UI state
         self._search_results: list[Track] = []
         self._playlists: list[Playlist] = []
+        self._favorite_ids: set[str] = set()
         self._selected_playlist_id: int | None = None
         self._selected_playlist_tracks: list[Track] = []
         self._tray_notified: bool = False
@@ -184,12 +184,14 @@ class MainWindow(QMainWindow):
         self._setup_shortcuts()
         self._restore_window_layout()
 
-        # Restore persisted playlists & last session
+        # Ensure pinned Favorites playlist exists & restore persisted playlists + last session
+        self.storage.ensure_favorites_playlist()
         self._refresh_playlists()
         self.queue.restore_session()
         self.volume_slider.setValue(self.queue.volume)
         self._sync_action_states()
         self._sync_audio_controls()
+        self._sync_favorite_ui()
 
         if self._enable_hotkeys:
             saved_hk = self.storage.get_state("hotkeys", DEFAULT_HOTKEYS)
@@ -198,6 +200,7 @@ class MainWindow(QMainWindow):
                 bindings=saved_hk if isinstance(saved_hk, dict) else DEFAULT_HOTKEYS,
             )
             self._sync_audio_controls()
+            self._sync_favorite_ui()
 
         # Gently pre-warm search metadata client in background AFTER the window is visible
         QTimer.singleShot(300, self._start_warmup)
@@ -550,6 +553,7 @@ class MainWindow(QMainWindow):
 
         # Convenience aliases for internal helpers & test compatibility
         self.play_btn = self.deck.play_btn
+        self.favorite_btn = self.deck.favorite_btn
         self.volume_slider = self.deck.volume_slider
         self.seek_slider = self.deck.seek_slider
         self.status_badge = self.deck.status_badge
@@ -611,6 +615,30 @@ class MainWindow(QMainWindow):
         self.deck.set_theme(t)
         self.deck.set_modes(self.queue.shuffle, self.queue.repeat_mode)
         self._sync_audio_controls()
+        self._sync_favorite_ui()
+
+        # Refresh pinned Favorites heart icon in sidebar on theme changes
+        for i, pl in enumerate(self._playlists):
+            if pl.is_system and i < self.playlist_list.count():
+                item = self.playlist_list.item(i)
+                if item is not None:
+                    item.setIcon(glyph_icon("heart_filled", t.accent, 13))
+
+    def _sync_favorite_ui(self) -> None:
+        cur = self.queue.current_track
+        has_track = cur is not None
+        is_fav = bool(cur and cur.video_id in self._favorite_ids)
+        hk = self.hotkeys.bindings.get("favorite", "")
+        self.deck.set_favorite_state(is_fav, has_track=has_track, hotkey=hk)
+
+        if hasattr(self, "_act_tray_fav"):
+            t = self._theme
+            self._act_tray_fav.setEnabled(has_track)
+            self._act_tray_fav.setChecked(is_fav)
+            self._act_tray_fav.setText("Favorited · ♥" if is_fav else "Favorite track")
+            self._act_tray_fav.setIcon(
+                glyph_icon("heart_filled" if is_fav else "heart", t.accent if is_fav else t.text_muted, 14)
+            )
 
     def _sync_audio_controls(self) -> None:
         self.deck.sync_audio_controls(
@@ -662,6 +690,11 @@ class MainWindow(QMainWindow):
         self._act_tray_next = QAction("Next", self)
         self._act_tray_next.triggered.connect(lambda: self.queue.next_track(auto=False))
         self.tray_menu.addAction(self._act_tray_next)
+
+        self._act_tray_fav = QAction("Favorite track", self)
+        self._act_tray_fav.setCheckable(True)
+        self._act_tray_fav.triggered.connect(self._toggle_current_favorite)
+        self.tray_menu.addAction(self._act_tray_fav)
 
         self.tray_menu.addSeparator()
         self._act_tray_duck = QAction("Quick Duck (focus)", self)
@@ -785,6 +818,7 @@ class MainWindow(QMainWindow):
         self.hotkeys.mute_pressed.connect(self.queue.toggle_mute)
         self.hotkeys.duck_pressed.connect(self.queue.toggle_duck)
         self.hotkeys.voice_pocket_pressed.connect(self.queue.toggle_voice_pocket)
+        self.hotkeys.favorite_pressed.connect(self._toggle_current_favorite)
 
         # Player deck controls
         self.deck.play_pause_clicked.connect(self.queue.toggle_play_pause)
@@ -798,6 +832,7 @@ class MainWindow(QMainWindow):
         self.deck.duck_clicked.connect(self.queue.toggle_duck)
         self.deck.voice_pocket_clicked.connect(self.queue.toggle_voice_pocket)
         self.deck.tray_clicked.connect(self._hide_to_tray)
+        self.deck.favorite_clicked.connect(self._toggle_current_favorite)
 
         # Core -> UI updates
         self.queue.queue_changed.connect(self._render_queue)
@@ -907,11 +942,17 @@ class MainWindow(QMainWindow):
         track = self._selected_search_track()
         if not track:
             return
+        is_fav = track.video_id in self._favorite_ids
         menu = QMenu(self)
         menu.addAction("Play now", self._play_selected_search_track)
         menu.addAction("Play next", self._enqueue_next_selected_search_track)
         menu.addAction("Add to queue", self._enqueue_selected_search_track)
         menu.addSeparator()
+        menu.addAction(
+            glyph_icon("heart_filled" if is_fav else "heart", self._theme.accent if is_fav else self._theme.text_soft, 14),
+            "Remove from Favorites" if is_fav else "Add to Favorites",
+            lambda: self._toggle_track_favorite(track),
+        )
         menu.addAction("Add to playlist…", self._add_selected_search_track_to_playlist)
         menu.exec(self.search_tree.viewport().mapToGlobal(pos))
 
@@ -1005,8 +1046,14 @@ class MainWindow(QMainWindow):
         if not (0 <= row < len(items)):
             return
         track = items[row]
+        is_fav = track.video_id in self._favorite_ids
         menu = QMenu(self)
         menu.addAction("Play", lambda: self.queue.play_index(row))
+        menu.addAction(
+            glyph_icon("heart_filled" if is_fav else "heart", self._theme.accent if is_fav else self._theme.text_soft, 14),
+            "Remove from Favorites" if is_fav else "Add to Favorites",
+            lambda: self._toggle_track_favorite(track),
+        )
         menu.addAction("Add to playlist…", lambda: self._prompt_add_tracks_to_playlist([track]))
         menu.addSeparator()
         menu.addAction("Move up", self._move_queue_selected_up)
@@ -1015,11 +1062,27 @@ class MainWindow(QMainWindow):
         menu.addAction("Remove from queue", self._remove_queue_selected)
         menu.exec(self.queue_list.viewport().mapToGlobal(pos))
 
+    # ── Favorites ──────────────────────────────────────────────────────────
+
+    def _toggle_current_favorite(self) -> None:
+        track = self.queue.current_track
+        if track is None:
+            return
+        self._toggle_track_favorite(track)
+
+    def _toggle_track_favorite(self, track: Track | None) -> None:
+        if track is None or not track.video_id:
+            return
+        added = self.storage.toggle_favorite(track)
+        self._refresh_playlists(select_id=self._selected_playlist_id)
+        self._set_badge("Added to Favorites" if added else "Removed from Favorites")
+
     # ── Playlists Sidebar & View ───────────────────────────────────────────
 
     def _refresh_playlists(self, select_id: int | None = None) -> None:
         target_id = select_id if select_id is not None else self._selected_playlist_id
         self._playlists = self.storage.list_playlists()
+        self._favorite_ids = self.storage.get_favorite_video_ids()
         self.playlist_list.clear()
 
         selected_row = -1
@@ -1029,6 +1092,8 @@ class MainWindow(QMainWindow):
             else:
                 label = f"{pl.name}  ({pl.track_count})"
             item = QListWidgetItem(label)
+            if pl.is_system:
+                item.setIcon(glyph_icon("heart_filled", self._theme.accent, 13))
             item.setData(Qt.ItemDataRole.UserRole, pl.id)
             self.playlist_list.addItem(item)
             if pl.id == target_id:
@@ -1047,6 +1112,7 @@ class MainWindow(QMainWindow):
             self.pl_clean_unavail_btn.setVisible(False)
             self._selected_playlist_tracks = []
         self._sync_action_states()
+        self._sync_favorite_ui()
 
     def _load_playlist_view(self, playlist_id: int) -> None:
         self._selected_playlist_id = playlist_id
@@ -1159,7 +1225,7 @@ class MainWindow(QMainWindow):
         if self._selected_playlist_id is None:
             return
         pl = next((p for p in self._playlists if p.id == self._selected_playlist_id), None)
-        if not pl:
+        if not pl or pl.is_system:
             return
         new_name, ok = QInputDialog.getText(self, "Rename playlist", "New name:", text=pl.name)
         if not ok or not new_name.strip() or new_name.strip() == pl.name:
@@ -1174,7 +1240,7 @@ class MainWindow(QMainWindow):
         if self._selected_playlist_id is None:
             return
         pl = next((p for p in self._playlists if p.id == self._selected_playlist_id), None)
-        if not pl:
+        if not pl or pl.is_system:
             return
         reply = QMessageBox.question(
             self,
@@ -1222,12 +1288,14 @@ class MainWindow(QMainWindow):
         pid = item.data(Qt.ItemDataRole.UserRole)
         if isinstance(pid, int):
             self._load_playlist_view(pid)
+        pl = next((p for p in self._playlists if p.id == self._selected_playlist_id), None)
         menu = QMenu(self)
         menu.addAction("Play (replace queue)", lambda: self._launch_selected_playlist(replace=True))
         menu.addAction("Add to queue", lambda: self._launch_selected_playlist(replace=False))
-        menu.addSeparator()
-        menu.addAction("Rename", self._rename_selected_playlist)
-        menu.addAction("Delete", self._delete_selected_playlist)
+        if pl is not None and not pl.is_system:
+            menu.addSeparator()
+            menu.addAction("Rename", self._rename_selected_playlist)
+            menu.addAction("Delete", self._delete_selected_playlist)
         menu.exec(self.playlist_list.viewport().mapToGlobal(pos))
 
     def _show_playlist_track_menu(self, pos: QPoint) -> None:
@@ -1235,10 +1303,23 @@ class MainWindow(QMainWindow):
         if not (0 <= row < len(self._selected_playlist_tracks)):
             return
         track = self._selected_playlist_tracks[row]
+        pl = next((p for p in self._playlists if p.id == self._selected_playlist_id), None)
         menu = QMenu(self)
         menu.addAction("Play from here", lambda: self._play_playlist_from_index(row))
         menu.addAction("Play next", lambda: self.queue.enqueue_next(track))
         menu.addAction("Add to queue", lambda: self.queue.enqueue(track))
+        if pl is None or not pl.is_system:
+            is_fav = track.video_id in self._favorite_ids
+            menu.addSeparator()
+            menu.addAction(
+                glyph_icon(
+                    "heart_filled" if is_fav else "heart",
+                    self._theme.accent if is_fav else self._theme.text_soft,
+                    14,
+                ),
+                "Remove from Favorites" if is_fav else "Add to Favorites",
+                lambda: self._toggle_track_favorite(track),
+            )
         menu.addSeparator()
         menu.addAction("Remove from playlist", self._remove_playlist_track)
         menu.exec(self.pl_tracks_list.viewport().mapToGlobal(pos))
@@ -1343,6 +1424,7 @@ class MainWindow(QMainWindow):
 
     def _on_current_track_changed(self, track: Track | None, _index: int) -> None:
         self.deck.set_track(track)
+        self._sync_favorite_ui()
         if track is None:
             self.tray_icon.setToolTip("Lite YTM")
         else:
@@ -1410,13 +1492,16 @@ class MainWindow(QMainWindow):
                 self.hotkeys.register(int(self.winId()))
 
         self._sync_audio_controls()
+        self._sync_favorite_ui()
 
     def _sync_action_states(self) -> None:
         """Keeps button enabled/disabled states strictly aligned with current selections (Apple HIG)."""
-        # Sidebar playlist actions
-        has_pl_sel = self._selected_playlist_id is not None
-        self.rename_pl_btn.setEnabled(has_pl_sel)
-        self.delete_pl_btn.setEnabled(has_pl_sel)
+        # Sidebar playlist actions (pinned system playlists like Favorites cannot be renamed/deleted)
+        sel_pl = next((p for p in self._playlists if p.id == self._selected_playlist_id), None)
+        has_pl_sel = sel_pl is not None
+        can_modify_pl = has_pl_sel and not sel_pl.is_system
+        self.rename_pl_btn.setEnabled(can_modify_pl)
+        self.delete_pl_btn.setEnabled(can_modify_pl)
 
         # Queue actions
         q_count = len(self.queue.items)
@@ -1473,31 +1558,21 @@ class MainWindow(QMainWindow):
 
     def _hide_to_tray(self) -> None:
         self.hide()
-        self._trim_working_set()
+        trim_process_working_set()
+        set_process_eco_mode(True)
         if not self._tray_notified:
             self._tray_notified = True
             self.tray_icon.showMessage(
                 "Lite YTM",
-                "Running in system tray with minimal memory and 0% GPU usage",
+                "Running in system tray (EcoQoS efficiency mode, minimal RAM, 0% GPU)",
                 self._app_icon,
                 2200,
             )
 
-    @staticmethod
-    def _trim_working_set() -> None:
-        """Releases unused Python/Qt pages back to Windows when hidden in tray during gaming."""
-        try:
-            gc.collect()
-            k32 = ctypes.WinDLL("kernel32")
-            k32.GetCurrentProcess.restype = ctypes.c_void_p
-            k32.SetProcessWorkingSetSize.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t]
-            k32.SetProcessWorkingSetSize(k32.GetCurrentProcess(), ctypes.c_size_t(-1), ctypes.c_size_t(-1))
-        except Exception:
-            pass
-
     def _restore_from_tray(self) -> None:
         if self._cleaned_up:
             return
+        set_process_eco_mode(False)
         self.showNormal()
         self.raise_()
         self.activateWindow()
@@ -1541,6 +1616,7 @@ class MainWindow(QMainWindow):
         if self._cleaned_up:
             return
         self._cleaned_up = True
+        set_process_eco_mode(False)
         self._save_window_layout()
         try:
             self.hotkeys.unregister_all()

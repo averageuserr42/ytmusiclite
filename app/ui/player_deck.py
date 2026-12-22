@@ -28,6 +28,7 @@ class PlayerDeckWidget(ImmersiveFrame):
     duck_clicked = Signal()
     voice_pocket_clicked = Signal()
     tray_clicked = Signal()
+    favorite_clicked = Signal()
 
     def __init__(self, theme: ThemeTokens, parent=None) -> None:
         super().__init__(theme, role="deck", parent=parent)
@@ -37,6 +38,9 @@ class PlayerDeckWidget(ImmersiveFrame):
         self._current_status: str = "Idle"
         self._shuffle: bool = False
         self._repeat: RepeatMode = RepeatMode.OFF
+        self._has_track: bool = False
+        self._is_favorite: bool = False
+        self._favorite_hotkey: str = ""
 
         self._build_ui()
         self._bind_internal_signals()
@@ -71,11 +75,18 @@ class PlayerDeckWidget(ImmersiveFrame):
         deck_row = QHBoxLayout()
         deck_row.setSpacing(12)
 
-        # Left zone: 2-line track info + inline status pill (styled as OLED display well in Retro-Future)
+        # Left zone: 2-line track info (OLED well in Retro-Future) + Favorite heart toggle
+        left_zone = QWidget()
+        left_zone.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        left_zone.setMinimumWidth(180)
+        lz_layout = QHBoxLayout(left_zone)
+        lz_layout.setContentsMargins(0, 0, 0, 0)
+        lz_layout.setSpacing(8)
+
         self._left_well = QFrame()
         self._left_well.setObjectName("oledWell")
         self._left_well.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self._left_well.setMinimumWidth(160)
+        self._left_well.setMinimumWidth(120)
         self._li_layout = QVBoxLayout(self._left_well)
         self._li_layout.setSpacing(2)
         self._apply_well_margins()
@@ -96,7 +107,16 @@ class PlayerDeckWidget(ImmersiveFrame):
         sub_row.addWidget(self.status_badge, stretch=0)
         self._li_layout.addLayout(sub_row)
 
-        deck_row.addWidget(self._left_well, stretch=1)
+        self.favorite_btn = QPushButton()
+        self.favorite_btn.setObjectName("iconButton")
+        self.favorite_btn.setIconSize(QSize(16, 16))
+        self.favorite_btn.setToolTip("Add to Favorites")
+        self.favorite_btn.setEnabled(False)
+
+        lz_layout.addWidget(self._left_well, stretch=1)
+        lz_layout.addWidget(self.favorite_btn, stretch=0)
+
+        deck_row.addWidget(left_zone, stretch=1)
 
         # Center zone: Transport controls
         transport = QHBoxLayout()
@@ -202,6 +222,7 @@ class PlayerDeckWidget(ImmersiveFrame):
         self.duck_btn.clicked.connect(self.duck_clicked)
         self.voice_pocket_btn.clicked.connect(self.voice_pocket_clicked)
         self.tray_btn.clicked.connect(self.tray_clicked)
+        self.favorite_btn.clicked.connect(self.favorite_clicked)
 
     def _apply_well_margins(self) -> None:
         if self._theme.oled_well:
@@ -226,6 +247,36 @@ class PlayerDeckWidget(ImmersiveFrame):
         self.tray_btn.setIcon(glyph_icon("tray", soft, 16))
         self._update_play_icon()
         self.set_modes(self._shuffle, self._repeat)
+        self.set_favorite_state(self._is_favorite)
+
+    def set_favorite_state(
+        self,
+        is_favorite: bool,
+        *,
+        has_track: bool | None = None,
+        hotkey: str | None = None,
+    ) -> None:
+        self._is_favorite = bool(is_favorite)
+        if has_track is not None:
+            self._has_track = bool(has_track)
+        if hotkey is not None:
+            self._favorite_hotkey = hotkey
+
+        t = self._theme
+        active = self._has_track and self._is_favorite
+        self.favorite_btn.setEnabled(self._has_track)
+        self.favorite_btn.setIcon(
+            glyph_icon("heart_filled" if active else "heart", t.accent if active else t.text_muted, 16)
+        )
+        self.favorite_btn.setProperty("active", active)
+        self.favorite_btn.style().unpolish(self.favorite_btn)
+        self.favorite_btn.style().polish(self.favorite_btn)
+        if not self._has_track:
+            self.favorite_btn.setToolTip("Favorite track (no track loaded)")
+        else:
+            hk_part = f" ({self._favorite_hotkey})" if self._favorite_hotkey else ""
+            action_txt = "Remove from Favorites" if active else "Add to Favorites"
+            self.favorite_btn.setToolTip(f"{action_txt}{hk_part}")
 
     def _update_play_icon(self) -> None:
         name = "pause" if self._current_status == "Playing" else "play"
@@ -234,6 +285,7 @@ class PlayerDeckWidget(ImmersiveFrame):
     # ── State Updates from MainWindow / QueueManager ───────────────────────
 
     def set_track(self, track: Track | None) -> None:
+        self._has_track = track is not None
         if track is None:
             self.now_playing_label.setText("Not playing")
             self.now_playing_label.setToolTip("")
@@ -242,6 +294,7 @@ class PlayerDeckWidget(ImmersiveFrame):
             self.duration_label.setText("--:--")
             self.seek_slider.setRange(0, 0)
             self._duration_sec = 0.0
+            self.set_favorite_state(False, has_track=False)
             return
 
         self.now_playing_label.setText(track.title)

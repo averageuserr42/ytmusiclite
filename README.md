@@ -24,12 +24,12 @@ No Electron. No Chromium. No video decoding. Just clean audio via headless `mpv`
 * **YouTube Music & YouTube search + direct links:** Search tracks/videos or paste any YouTube / YouTube Music song or playlist URL.
 * **Smart Queue:** Drag & Drop reordering, Play Next, Shuffle, Repeat (`Off` / `All` / `One`), background prefetch of the next track, and debounced autosave across restarts.
 * **Auto-skip unavailable videos:** Dead, private, or region-blocked tracks are automatically skipped without blocking popups, marked as `Unavailable` across your queue and saved playlists, and removable in one click.
-* **Local Playlists (SQLite):** Create, rename, reorder, save your current queue as a playlist, or import YouTube playlists by URL.
+* **Local Playlists & Favorites (SQLite):** Pinned `Favorites` playlist with 1-click heart toggle on the deck, right-click actions, and a global `Ctrl+Alt+L` hotkey to save tracks without leaving your game; plus custom playlists, drag & drop reordering, and YouTube playlist URL import.
 * **Gaming Audio Suite (Zero-Bloat `mpv` Filters):**
   * **Quick Duck (Focus Mode):** Smooth 200 ms relative volume drop (`5–50%`) to hear in-game callouts without muting.
   * **Voice Pocket EQ:** Subtle `-3 / -5 / -7 dB` dip at `2.2 kHz` so teammates' voices cut through cleanly while music stays punchy.
   * **Loudness Normalization:** Optional `dynaudnorm` leveling across uneven YouTube uploads.
-* **System Tray Gaming Mode:** Closing or minimizing hides the window completely, trims unused Windows working-set memory, and pauses all UI painting (`0% GPU`). Right-clicking the tray icon opens a streamlined, iconized in-game control menu.
+* **System Tray Gaming Mode (EcoQoS + 0% GPU):** Closing or minimizing hides the window completely, trims unused Windows working-set memory, puts the UI process into **Windows EcoQoS Efficiency Mode** (while keeping `mpv.exe` at Normal priority), and pauses all UI painting (`0% GPU`). Right-clicking the tray icon opens a streamlined, iconized in-game control menu.
 * **Customizable Global Hotkeys:** Control playback, Quick Duck, Voice Pocket EQ, and Mute from inside full-screen games without Alt-Tab (native Win32 `RegisterHotKey`, zero polling overhead) — all rebindable in **Settings**.
 * **1-Click `yt-dlp` Engine Update:** Update `yt-dlp.exe` directly from GitHub Releases (SHA-256 verified) right from the header whenever YouTube changes its backend.
 * **5 Visually Distinct Themes + Native Dark Titlebar:** `ASCII Night` (default), `Retro-Future Amber`, `Retro-Future CRT`, `Cyberpunk Pulse`, and `Minimal (Flat)` — each with tailored typography, custom framing/meters, custom 1.5px HiDPI vector icons, and automatic Windows 10/11 DWM titlebar tinting (all **0% GPU in tray**).
@@ -57,6 +57,7 @@ No Electron. No Chromium. No video decoding. Just clean audio via headless `mpv`
 | `Ctrl + Alt + M` | Mute / Unmute |
 | `Ctrl + Alt + D` | Quick Duck (focus) |
 | `Ctrl + Alt + V` | Voice Pocket EQ |
+| `Ctrl + Alt + L` | Favorite current track |
 | `Space` / `←` / `→` *(window focused)* | Play/Pause · Seek ±5s |
 
 ---
@@ -95,9 +96,9 @@ python -m venv .venv
 ### Build Standalone Windows Bundle Locally
 ```powershell
 .\.venv\Scripts\pip.exe install pyinstaller
-.\.venv\Scripts\python.exe build\build_release.py --version 1.1.0
+.\.venv\Scripts\python.exe build\build_release.py --version 1.2.0
 ```
-Outputs `dist/LiteYTM/LiteYTM.exe`, `dist/LiteYTM-v1.1.0-win64.zip`, and `dist/SHA256SUMS.txt`.
+Outputs `dist/LiteYTM/LiteYTM.exe`, `dist/LiteYTM-v1.2.0-win64.zip`, and `dist/SHA256SUMS.txt`.
 
 ---
 

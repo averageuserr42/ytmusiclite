@@ -63,6 +63,7 @@ class Playlist:
     name: str
     track_count: int = 0
     unavailable_count: int = 0
+    is_system: bool = False
     tracks: list[Track] = field(default_factory=list)
 
 

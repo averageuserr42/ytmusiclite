@@ -5,6 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ---
 
+## [1.2.0] - 2026-12-22
+
+### Added
+* **Favorites (Liked Songs)** (`app/storage.py`, `app/ui/player_deck.py`, `app/ui/main_window.py`, `app/ui/icons.py`, `app/hotkeys.py`):
+  * Pinned system **`Favorites`** playlist always at the top of the sidebar (protected against accidental rename/delete, automatic `video_id` deduplication, newest liked tracks placed at the top).
+  * 1-click **heart toggle** right on the bottom player deck beside the current track (Play/Pause stays `+0.0 px` centered across all themes).
+  * Customizable global hotkey **`Ctrl+Alt+L`** (`Favorite current track`) to save great tracks straight from full-screen games without Alt-Tab, plus quick **Add / Remove from Favorites** in Search, Queue, Playlist, and System Tray menus.
+  * Automatic SQLite migration adds `is_system` to existing `playlists` tables safely (and adopts any pre-existing `"Favorites"` playlist).
+* **Windows EcoQoS Efficiency Mode in System Tray** (`app/runtime.py`, `app/mpv_engine.py`, `app/ui/main_window.py`):
+  * When minimized/hidden to the system tray, the Python UI process now enables Win32 `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` (Windows EcoQoS / Efficiency Mode) + `IDLE_PRIORITY_CLASS` alongside working-set trimming, yielding CPU cores cleanly to games.
+  * Automatically restores `NORMAL_PRIORITY_CLASS` and disables EcoQoS the instant the window is reopened.
+  * `MpvEngine` explicitly launches `mpv.exe` at `NORMAL_PRIORITY_CLASS` with EcoQoS disabled so audio decoding never inherits UI throttling or stutters.
+* Expanded offline unit test suite from 17 to **19 tests**.
+
+---
+
 ## [1.1.0] - 2026-12-19
 
 ### Added

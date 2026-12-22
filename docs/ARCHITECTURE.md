@@ -8,7 +8,7 @@ This document explains how **Lite YTM** is structured, why specific technical ch
 
 Lite YTM was built for one primary scenario: **playing YouTube / YouTube Music audio in the background while gaming on Windows** without sacrificing RAM, CPU, or GPU frame pacing.
 
-| Metric | Target | Measured (v1.1.0) |
+| Metric | Target | Measured (v1.2.0) |
 | :--- | :--- | :--- |
 | Warm startup to visible window (`LiteYTM.exe`) | < 1.5 s | **~0.98 s** (`984 ms`) |
 | Total RAM in system tray (UI + `mpv`) | < 90 MB | **~72 MB** (`31 MB` UI + `40.5 MB` `mpv`) |
@@ -60,9 +60,9 @@ flowchart TD
 | File | Responsibility |
 | :--- | :--- |
 | `main.py` | Entry point: resolves data dir, initializes rotating logger + crash hook, enforces single instance, launches `MainWindow`. |
-| `app/runtime.py` | Frozen/dev path resolution (`%APPDATA%\LiteYTM` vs `portable.txt`), legacy DB migration, rotating `app.log`, global `sys.excepthook`. |
+| `app/runtime.py` | Frozen/dev path resolution (`%APPDATA%\LiteYTM` vs `portable.txt`), legacy DB migration, rotating `app.log`, global `sys.excepthook`, Windows EcoQoS (`SetProcessInformation`) & working-set trimming. |
 | `app/single_instance.py` | `QLocalServer` / `QLocalSocket` guard that forwards `"ACTIVATE"` to an existing process and exits secondary launches. |
-| `app/hotkeys.py` | Pure `ctypes` Win32 `RegisterHotKey` + `QAbstractNativeEventFilter` for hardware media keys and 8 customizable gaming hotkeys without background polling. |
+| `app/hotkeys.py` | Pure `ctypes` Win32 `RegisterHotKey` + `QAbstractNativeEventFilter` for hardware media keys and 9 customizable gaming hotkeys (including Favorite) without background polling. |
 | `app/mpv_engine.py` | Spawns headless `mpv.exe` (`CREATE_NO_WINDOW`), applies `lavfi` audio filters (`Voice Pocket EQ`, `dynaudnorm`), and communicates via full-duplex Overlapped Named Pipe IPC. |
 | `app/yt_service.py` | Lazy-loaded `ytmusicapi` search, URL/playlist metadata extraction, 25-minute bounded stream URL cache, JS-runtime auto-detection, and optional external `yt-dlp.exe` execution. |
 | `app/updater.py` | Downloads latest `yt-dlp.exe` from GitHub Releases, verifies SHA-256 against `SHA2-256SUMS`, and performs atomic replacement (`os.replace`). |
@@ -104,8 +104,9 @@ flowchart TD
 * **Problem:** Top-level imports of `yt_dlp` (`4.55 s`), `ytmusicapi` (`0.70 s`), and `requests` (`0.15 s`) delayed window appearance to `~7.88 s`.
 * **Solution:** Deferred all three imports into worker call paths and scheduled a non-blocking `yt.warmup()` 300 ms *after* the window renders. Result: warm `LiteYTM.exe` window appears in **`~0.98 s`** (`984 ms`) with zero feature trade-offs.
 
-### 4.4. System Tray Memory Trimming (`app/ui/main_window.py`)
-* When the user hides the window to the system tray for gaming, `_hide_to_tray()` runs `gc.collect()` followed by Win32 `SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1)`.
+### 4.4. System Tray Memory Trimming & Windows EcoQoS (`app/runtime.py`, `app/ui/main_window.py`)
+* When the user hides the window to the system tray for gaming, `_hide_to_tray()` runs `trim_process_working_set()` (`gc.collect()` + `SetProcessWorkingSetSize(-1, -1)`) and enables **Windows EcoQoS Efficiency Mode** (`SetProcessInformation(ProcessPowerThrottling)` + `IDLE_PRIORITY_CLASS`) on the UI process only.
+* `MpvEngine` explicitly spawns `mpv.exe` with `NORMAL_PRIORITY_CLASS` and EcoQoS disabled so audio playback never inherits UI throttling. Restoring the window immediately returns the UI process to `NORMAL_PRIORITY_CLASS` with EcoQoS off.
 * This releases idle Python/Qt pages back to Windows, dropping the UI process working set from ~174 MB to **~31 MB** while `mpv` continues uninterrupted playback at ~40.5 MB.
 
 ### 4.5. Non-Blocking Auto-Skip & Persistent Unavailable Tracking
@@ -127,7 +128,8 @@ flowchart TD
 
 Stored at `%APPDATA%\LiteYTM\player.db` (or `<app_dir>\data\player.db` when `portable.txt` exists).
 
-* `playlists (id, name UNIQUE, created_at)`
+* `playlists (id, name UNIQUE, created_at, is_system)`
+  * Automatic migration adds `is_system` for the pinned `Favorites` playlist (deduplicated by `video_id`, protected from rename/delete).
 * `playlist_tracks (id, playlist_id FK CASCADE, position, video_id, title, artist, duration, url, unavailable, unavailable_reason)`
   * Indexed on `(playlist_id, position)`.
   * Automatic `PRAGMA table_info` migration safely adds `unavailable` and `unavailable_reason` to older databases on startup.
@@ -138,7 +140,7 @@ Stored at `%APPDATA%\LiteYTM\player.db` (or `<app_dir>\data\player.db` when `por
 
 ## 6. Testing & Release Workflow
 
-* **Unit tests** (`tests/`): 17 fast offline tests covering SQLite CRUD/migrations/unavailable cleanup, `QueueManager` invariants/auto-skip/audio filters, `SingleInstanceGuard` + clean tray exit, hotkey parsing/deduplication, all 5 themes & `PlayerDeckWidget` lifecycle, layout persistence, and updater SHA-256 verification.
+* **Unit tests** (`tests/`): 19 fast offline tests covering SQLite CRUD/migrations/Favorites/unavailable cleanup, `QueueManager` invariants/auto-skip/audio filters, `SingleInstanceGuard` + clean tray exit, Windows EcoQoS toggling, hotkey parsing/deduplication, all 5 themes & `PlayerDeckWidget` lifecycle, layout persistence, and updater SHA-256 verification.
   ```powershell
   .\.venv\Scripts\python.exe -m unittest discover -s tests -v
   ```
